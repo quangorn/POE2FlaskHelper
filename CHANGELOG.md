@@ -8,6 +8,10 @@ Entries are added by `./version.sh major|minor|series "desc" --en "English note"
 Releases before 1.3.0 have no English entry (the upload flow appeared in 1.3.0). For an
 offsets-only release (same exe version, new game patch) `release.sh` writes its own
 body and needs no entry here.
+## 1.4.1 — 2026-12-11 — minor
+
+rev35 offsets for game patch 1.0.0: CLU Capacity moved to bucket+0x30 (a second StdVector follows Data), LocalPlayers at AreaInstance+0x5D0, Ward at 0x330; the poe_scan.py scanner and the app chain walk read Capacity via the new optional CLU_Capacity offsets.json key
+
 ## 1.4.0 — 2026-11-23 — major
 
 Tray menu item 'Edit config' opens config.json in the editor associated with .json (verb edit) with a notepad.exe fallback; a failed launch logs a warn with no message box. The menu has three items with a separator before Exit, and no WAV plays on this item. Saving the file applies through the existing 5 s hot-reload cycle (config.json reloaded ... + reload.wav). PostMessageW(WM_COMMAND, 1003) is the documented hook for Edit config. SPEC §1/§2.3/§3/§4.2/§4.3/§7/§8/§9, English and Russian README updated.

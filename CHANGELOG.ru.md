@@ -28,6 +28,10 @@
 `version.sh` правит `CMakeLists.txt`, эту таблицу (записи newest-first) и `CHANGELOG.md`
 (английская заметка релиза), коммит и сборка вручную; автокоммита и git-тегов нет. Правила и гейт — SPEC §2.4.
 
+## 1.4.1 — 2026-12-11 — minor
+
+rev35 офсеты под патч игры 1.0.0: CLU_Capacity в bucket переехал на +0x30 (второй StdVector после Data вместо UnknownPtr), LocalPlayers AreaInstance+0x5D0, Ward 0x330; сканер poe_scan.py и цепочка приложения читают Capacity по новому необязательному ключу CLU_Capacity offsets.json
+
 ## 1.4.0 — 2026-11-23 — major
 
 пункт меню трея «Edit config» открывает config.json в редакторе по ассоциации .json (verb edit), fallback notepad.exe; при неудаче — warn в лог без окна сообщения; меню — три пункта с разделителем перед Exit, WAV на этот пункт не играется; сохранение файла применяется существующим 5 с циклом hot-reload (config.json reloaded (…) + reload.wav); documented-хук PostMessageW(WM_COMMAND, 1003); затронуты SPEC §1/§2.3/§3/§4.2/§4.3/§7/§8/§9, README EN/RU
