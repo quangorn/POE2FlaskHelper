@@ -21,7 +21,8 @@
 
 ```
 python poe_scan.py                              # найти PathOfExile*.exe → скан сигнатуры → цепочка → HP/MP/ES/Ward/Rage
-python poe_scan.py --file                       # офлайн: сигнатура в файле бинарника (1 совпадение → VA 0x45EE348)
+python poe_scan.py --file                       # офлайн: сигнатура в файле бинарника (1 совпадение → RVA GameStates 0x45EF380 в 0.5.5h)
+python poe_scan.py --file --exe "C:/Games/Path of Exile 2/PathOfExile.exe"   # явный путь к exe
 python poe_scan.py --rev rev32                  # смещения другой ревизии
 python poe_scan.py --selftest                   # цепочка на синтетике, без процесса игры
 python poe_scan.py --live --fps 2               # живой режим: одна строка HP/MP/ES, перерисовка 2 раз/с (Ctrl+C — выход)
@@ -45,9 +46,10 @@ fallback для exe с ресурсом.
 
 | Опция | Значение |
 |---|---|
-| `--file` | скан сигнатуры по файлу бинарника (`EXE_PATH`), без процесса |
+| `--file` | скан сигнатуры по файлу бинарника (`EXE_PATH` — установленный клиент), без процесса |
+| `--exe PATH` | exe-файл для `--file` (по умолчанию `EXE_PATH = C:/Games/Path of Exile 2/PathOfExile.exe`) |
 | `--rev NAME` | смещения ревизии (`rev34` по умолчанию — текущий патч, проверен живым прогоном; есть `rev33`, `rev32`, `rev2025-10-11`; rev34: LocalPlayers +8 и Vital'ы `Ward @+0x2E0`, `Rage @+0x298`) |
-| `--offs K=0x..,…` | смещения подаются вручную: `HealthOff`, `TotalOff`, `CurrentOff`, `ManaOff`, `ESOff`, `WardOff`, `RageOff`, `BackPtrOff`, `ReservedOff`, `LocalPlayers` |
+| `--offs K=0x..,…` | смещения подаются вручную: `HealthOff`, `TotalOff`, `CurrentOff`, `ManaOff`, `ESOff`, `WardOff`, `RageOff`, `ReservedOff`, `LocalPlayers` и цепочные (`CurrentStatePtr`, `States`, `TOTAL`, `AreaInstanceData`, `EntityId`, `EntityIsValid`, `EntityDetailsName`, `EntityDetailsLookup`, `CLU_Bucket`, `ReservedFlat`); `BackPtrOff` принимается и игнорируется (цепочка Vital'ы по back-pointer не обходит) |
 | `--offs-file FILE` | то же из JSON (те же ключи, что в `--offs`); нечисловые значения (строковый `GameVersion`) пропускаются |
 | `--pid N` | PID процесса (иначе поиск по имени) |
 | `--values` | подавляет трассировку шагов (A)–(J), печатает Vital'ы (HP/Mana/ES/Ward/Rage) |
@@ -82,6 +84,8 @@ python find_offsets.py --pid 11436 ...
 python find_offsets.py --selftest          # проверка алгоритма на синтетике (rev33 layout)
 python find_offsets.py --bench 32          # замер стадий на синтетике заданного объёма (МБ)
 python find_offsets.py --hp 7025 --mana 949 --es 182 --current-hp 6374 --tol 0 --save offsets.json
+python find_offsets.py --hp 7025 --mana 949 --es 182 --current-hp 6374 --ward 840 --rage 30 \
+    --current-ward 840 --current-rage 15 --tol 0 --save offsets.json    # + WardOff, RageOff
 ```
 
 Опции:
@@ -89,7 +93,11 @@ python find_offsets.py --hp 7025 --mana 949 --es 182 --current-hp 6374 --tol 0 -
 | Опция | Значение |
 |---|---|
 | `--hp/--mana/--es N` | максимальные значения (Total) текущего персонажа |
-| `--current-hp/--current-mana/--current-es N` | текущие значения; `--current-hp` даёт смещение `Current` сразу |
+| `--current-hp N` | текущее HP (не полное); даёт смещение `CurrentOff` сразу — Current у всех Vital'ов лежит по одному смещению, поэтому Current маны и ES читаются с него бесплатно |
+| `--ward N` | максимум Ward (Total): искать `WardOff` в окне Life одним проходом, подтверждать Vital тем же способом, что Mana/ES |
+| `--rage N` | максимум Rage (Total): искать `RageOff` (то же) |
+| `--current-ward N` / `--current-rage N` | текущие Ward/Rage; значение в `CurrentOff` кандидата даёт +2 к скору |
+| `--vital-types STR` | типы int для новых Vital'ов (`u32,i32,u16,i16,u64,i64`), по умолчанию `u32` |
 | `--pid N` | PID процесса (иначе поиск по имени) |
 | `--anchor K=0x..,…` | зашитый якорь: `HealthOff` (Total Health внутри Life), `TotalOff` (Total внутри Vital), `BackPtrOff` (back-pointer Vital'а на Life), `ManaGap` (Health→Mana), `EsGap` (Mana→ES), `ReservedOff`. Пропущенные ключи берутся из зашитого `ANCHOR` |
 | `--tol N` | допуск вокруг якоря (по умолчанию 8 байт; `--tol 0` — строго по якорю) |
@@ -109,6 +117,11 @@ python find_offsets.py --hp 7025 --mana 949 --es 182 --current-hp 6374 --tol 0 -
 4. Backtrace: ищем указатели на Life → находим std::vector `ComponentListPtr` (`First = site − 8k`),
    Entity = vector − 0x10, проверяем `IsValid == 0xC` / `Id`; затем указатели на Entity →
    std::vector `LocalPlayers` → смещение внутри AreaInstance.
+5. `AreaInstanceData` (указатель на AreaInstance внутри InGameState) находится **сам**: цепочка
+   (A)–(E) даёт InGameState, окно `InGameState..0x2000` сканируется на указатели, каждый
+   кандидат проверяется окном AreaInstance на std::vector, первый элемент которого ==
+   подтверждённый Entity. Поле двигается патчем (rev34: `+0x290`, в 0.5.5h даёт 0) — числа
+   руками передавать не нужно.
 
 Подтверждение кандидата — прямое чтение, а не скан 16 ГБ: `Life+0x08` — указатель на Entity,
 `Entity+0x8C == 0xC`, компонентный вектор `Entity+0x10` содержит адрес Life, `Entity+0x88` — Id.
@@ -198,8 +211,8 @@ python find_vital.py --selftest      # синтетика: Rage 32-бит в Lif
 `GameVersion` — строка версии патча (читается из `logs/LatestClient.txt` запущенной игры,
 см. выше); приложение её игнорирует, по ней строится имя релизного архива.
 `WardOff`/`RageOff` — Vital'ы, добавленные патчем 1.4.0 (позиции Total внутри Life, та же
-семантика, что HealthOff/ManaOff/ESOff; основы @+0x2E0 и @+0x298, Life index 4). Найдены
-сканером `find_vital.py`; Reserved у них нулевые.
+семантика, что HealthOff/ManaOff/ESOff; основы @+0x2E0 и @+0x298, Life index 4). Находит
+`find_offsets.py --ward … --rage …` (он же пишет их в `--save`), Reserved у них нулевые.
 
 Ключи — те же, что у `--offs`. `LocalPlayers` обязателен: без него цепочка не доходит до списка игроков.
 Адреса кучи (`Life`, `Entity`, `AreaInstance`) в JSON не пишутся — они меняются каждый запуск.
@@ -207,7 +220,7 @@ python find_vital.py --selftest      # синтетика: Rage 32-бит в Lif
 Рабочий цикл (смещения находят один раз на патч, дальше скан не нужен):
 
 ```
-python find_offsets.py --hp 7025 --mana 949 --es 182 --current-hp 6374 --tol 0 --save offsets.json
+python find_offsets.py --hp 7025 --mana 949 --es 182 --current-hp 6374 --ward 840 --rage 30 --tol 0 --save offsets.json
 python poe_scan.py --offs-file offsets.json           # после рестарта: PID, ImageBase, цепочка — сами
 ```
 
@@ -224,3 +237,47 @@ python poe_scan.py --offs-file offsets.json           # после рестар�
 Синтетика расширена до GameState (`CurrentStatePtr @+0x10`, `States 13×16 @+0x50`,
 `InGameState(4) → AreaInstance @+0x290`). Дефекты цепочки, найденные на этом прогоне,
 разобраны в разделе 11 `../research/REPORT.md`.
+
+## Новый патч игры: порядок обновления смещений
+
+Смещения и якоря живут по патчам игры; на новый патч проверка делается один раз, порядок
+шагов такой (все операции — только чтение, игра может быть запущена):
+
+1. **Версия патча.** `python poe_scan.py` печатает `GameVersion <патч>` из
+   `logs/LatestClient.txt` (`poe2_production/tags/0.5.5h`). Сравнивается с ключом
+   `GameVersion` корневого `offsets.json` — если они разные, патч новый и смещения нужно
+   перепроверять. Буквенный хвост (`0.5.5f`, `0.5.5h`) сохраняется: он попадает в имя
+   архива и тег релиза.
+2. **Якорь (сигнатура).** `python poe_scan.py --file` — скан по файлу бинарника: ровно
+   **1 совпадение**, печатается `VA(anchor)` (RVA якоря) и RVA глобальной `GameStates*`.
+   0 совпадений — паттерн не матчит: сначала проверить маску (маскированный байт пишется
+   `[\s\S]`, точка в bytes-regex не матчит `0x0A`, а disp32 якоря часто содержит `0x0A`),
+   потом `48 8B F1 33 ED 48 39 2D` в файле; если тело паттерна пропало — новый якорь
+   собирается disasm'ом места `cmp [rip+disp32], reg` вокруг accessor'а `GameStates*`,
+   с проверкой уникальности совпадения.
+3. **Живая цепочка.** Персонаж **в зоне** (не в меню: в меню `InGameState = 0`, и
+   `AreaInstance = 0`). `python poe_scan.py` печатает трассировку (A)–(J) и значения.
+   Сдвиг `LocalPlayers` сканер находит сам и печатает `(F) ! ... сдвинулся на +0x8 ->
+   +0x5C0` — это готовые новые смещения, их передают `--offs LocalPlayers=0x…`.
+4. **Если цепочка рвётся** на (F)/(G)/(J) (список игроков пуст, `IsValid != 0xC`,
+   `Life`-компонент не найден): по известным максимумам текущего персонажа
+   `python find_offsets.py --hp 7025 --mana 949 --es 182 --current-hp 6374 --tol 0 --save offsets.json`;
+   лучший расклад печатает готовую команду `poe_scan.py --offs HealthOff=…,TotalOff=…` —
+   ей и проверяется кандидат (значения должны сойтись с игроком). Если строгий якорь
+   прошлой ревизии не находит ничего (`кандидатов 0` при `--tol 0` — поле двигается
+   патчем), якорь снимают: `--wide`. `AreaInstanceData` (указатель AreaInstance внутри
+   InGameState) и `LocalPlayers` находятся сами: окно InGameState + xref по подтверждённому
+   Entity, руками чисел не передавать.
+5. **Новые Vital'ы** (патч добавил Ward/Rage/Spirit…): внутри Life их ищет сам
+   `find_offsets.py` одним проходом по окну Life — `--ward 840 --rage 30`
+   (`--current-ward/--current-rage` для Current-подтверждения), ключи `WardOff`/`RageOff`
+   записываются в `--save` тем же файлом. `find_vital.py` нужен только для Vital'ов вне
+   Life (owner — другой компонент) и для нетиповых int (`--types i16,u16`, поиск по куче).
+6. **Заносить находки** в `OFFS` `poe_scan.py` новой ревизией (`rev35`, …) с комментарием
+   дельт (что сдвинулось относительно прошлой ревизии), и в корневой `offsets.json` —
+   новый `GameVersion`. `python poe_scan.py --selftest` и `python find_offsets.py
+   --selftest` прогоняются оба (офлайн, без игры).
+7. **Релиз смещений**: код exe не менялся → версия не поднимается (`./version.sh check`
+   green), `./build.sh` собирает архив с новой poe2 в имени, тег
+   `v<version>-poe2-<gamever>`, body «Updated memory offsets for POE2 <gamever>, program
+   code unchanged» (`docs/plan-release.md` п. 8).

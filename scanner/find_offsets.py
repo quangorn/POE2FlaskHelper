@@ -1,11 +1,13 @@
-"""Поиск смещений по известным значениям (макс HP / Mana / ES) в памяти процесса.
+"""Поиск смещений по известным значениям (макс HP / Mana / ES, опционально Ward / Rage) в памяти процесса.
 
 Скрипт получает известные максимумы текущего персонажа, сканирует память процесса на точные
 совпадения int32, проверяет гипотезу о структуре Vital/Life и выдаёт найденные смещения:
 смещение Total внутри Vital, смещения Health/Mana/EnergyShield внутри Life-компонента,
 адреса Life -> Entity (через ComponentListPtr) и AreaInstance (через LocalPlayers).
 
-    python find_offsets.py --hp 5000 --mana 3000 --es 1200 [--current-hp 4000 --current-mana 2000 --current-es 800]
+    python find_offsets.py --hp 5000 --mana 3000 --es 1200 [--current-hp 4000]
+    python find_offsets.py --hp 7025 --mana 949 --es 182 --current-hp 6374 --ward 840 --rage 30 \
+        --current-ward 840 --current-rage 15 --tol 0 --save offsets.json     # + WardOff, RageOff
     python find_offsets.py --pid 11436 ...
     python find_offsets.py --selftest        # проверка алгоритма на синтетической памяти (rev33 layout)
 
@@ -335,6 +337,8 @@ def rd_u64(mem, addr):
 # ---------------------------------------------------------------- Vital / Life
 TOTAL_OFFSETS = range(0x20, 0x8C, 4)      # Total(int32) Vital: диапазон гипотез (смещение плавает по патчам)
 VITAL_SPAN = 0x600                        # окно поиска Mana/ES внутри Life-компонента
+SPAN_I = 0x2000                           # окно InGameState для xref на AreaInstance
+SPAN_A = 0x1000                           # окно AreaInstance для поиска LocalPlayers
 
 BACKPTR_OFFSETS = (0x04, 0x08, 0x0C, 0x10, 0x14, 0x18, 0x20, 0x28)
 RESERVED_OFFSETS = (0x10, 0x14, 0x18, 0x1C, 0x20, 0x24)
@@ -739,6 +743,38 @@ def confirm_direct(mem, cands, entity_valid=0x8C, entity_id=0x88, comp_vector=0x
     return out
 
 
+def build_save_dict(row, vital_keys, gv, lp):
+    """JSON расклада для `--save`: только статичные для билда смещения, адреса кучи не пишутся.
+    None, если подтверждённого расклада нет (`row = None`) — путь `--save` при нуле кандидатов.
+
+    `row` — подтверждённый кандидат `discover` (HealthOff — позиция Total внутри Life,
+    ManaOff/ESOff — основы Vital'ов); в JSON они записываются позициями: `Off + TotalOff`.
+    """
+    if row is None:
+        return None
+    t = row["TotalOff"]
+    data = {}
+    if gv:
+        # версия патча игры первой строкой: статична, как смещения; имя релизного архива
+        data["GameVersion"] = gv
+    data["HealthOff"] = row["HealthOff"]
+    data["TotalOff"] = t
+    data["ManaOff"] = row["ManaOff"] + t
+    data["ESOff"] = row["ESOff"] + t
+    for key in ("WardOff", "RageOff"):
+        if key in vital_keys:
+            data[key] = vital_keys[key]
+    data["BackPtrOff"] = row["BackPtrOff"]
+    data["Score"] = row["Score"]
+    if row["ReservedOff"] is not None:
+        data["ReservedOff"] = row["ReservedOff"]
+    if row["CurrentOff"] is not None:
+        data["CurrentOff"] = row["CurrentOff"]
+    if lp:
+        data["LocalPlayers"] = lp[0]
+    return data
+
+
 def confirm(cidx, life_hits, first_hits, cands):
     """Подтверждение кандидата: от Life-адреса должен находиться Entity с IsValid == 0xC."""
     out = []
@@ -753,9 +789,45 @@ def confirm(cidx, life_hits, first_hits, cands):
 
 
 
+def find_vital_offset(mem, label, total, cur, o, life, span=VITAL_SPAN, types="u32"):
+    """Ward/Rage… по значению Total: один проход по окну Life (как `discover` для Mana/ES).
+
+    Кандидат — основа Vital'а `позиция Total - TotalOff` внутри Life. Подтверждение — те же
+    структурные проверки, что у Mana/ES (`find_vital.validate`): vtable Vital'а внутри
+    главного модуля, back-pointer Vital'а на Life, пара ReservedFlat/Percent, stat-id поля,
+    Current по `CurrentOff` (+2 к скору). Ключ `LabelOff` = позиция Total внутри Life, та же
+    семантика, что `HealthOff`. Окно components/кучу не обходим: Vital'ы игрока — поля
+    Life-компонента. None, если в окне Life подтверждённого Vital'а нет.
+    """
+    import find_vital as fv          # ленивый импорт: find_vital импортирует find_offsets
+    fmts = fv.parse_types(types)
+    rd, u64, u32 = fv.make_readers(mem)
+    buf = fv.read_window(mem, life, span)
+    positions = [(p + life, f) for p, f in fv.window_hits_t(buf, total, fmts)]
+    cands = fv.scan_candidates(mem, o, positions, life, cur, True, rd, u64, u32)
+    if not cands:
+        print(f"  {label}: int == {total} ({types}) не подтверждён в окне Life..0x{span:X}")
+        return None
+    best = max(cands, key=lambda d: d["Score"])
+    off = best["pos"] - life
+    flat, pct = best["Reserved"] if best["Reserved"] else (None, None)
+    cur_s = f"+0x{best['CurrentOff']:X} = {best['CurrentVal']}" if best["CurrentOff"] is not None else "—"
+    print(f"  {label}: [score {best['Score']}] основа Vital @+0x{best['base'] - life:X} "
+          f"(Total@+0x{off:X}), Current{cur_s} | Reserved flat={flat} pct={pct} | тип {best['Fmt']} | "
+          f"back-pointer -> Life (0x{best['Backptr']:X})")
+    print(f"  poe_scan.py --offs {label}Off=0x{off:X}")
+    return off
+    if best["Backptr"] != life:
+        print(f"  [!] Vital лежит не в Life-компоненте (owner @0x{best['Backptr']:X}) — "
+              f"ключ {label}Off от Life бессмыслен, не пишется")
+        return None
+    return off
+
+
 # ---------------------------------------------------------------- selftest
-def build_fake():
-    """Синтетическая память с layout rev33: AreaInstance -> LocalPlayers -> Entity -> Life -> Vital."""
+def build_fake(area_data=0x290):
+    """Синтетическая память с layout rev33: AreaInstance -> LocalPlayers -> Entity -> Life -> Vital.
+    `area_data` — смещение указателя на AreaInstance внутри InGameState (патчем оно двигается)."""
     base = 0x10000000
     area = 0x200000
     ent = 0x400000
@@ -770,6 +842,7 @@ def build_fake():
 
     HP, MP, ES = 5000, 3000, 1200
     CH, CM, CE = 4000, 2000, 800
+    WARD, CWARD, RAGE, CRAGE = 840, 840, 30, 15   # Vital'ы патча rev34 (Ward @+0x2E0, Rage @+0x298)
 
     def vital(total, current, flat=100, pct=2023):
         b = bytearray(0x40)
@@ -792,6 +865,8 @@ def build_fake():
     comp[0x1A8:0x1A8 + 0x40] = vital(HP, CH)
     comp[0x200:0x200 + 0x40] = vital(MP, CM)
     comp[0x240:0x240 + 0x40] = vital(ES, CE)
+    comp[0x298:0x298 + 0x40] = vital(RAGE, CRAGE, 0, 0)    # Rage Vital (Reserved нулевой)
+    comp[0x2E0:0x2E0 + 0x40] = vital(WARD, CWARD, 0, 0)    # Ward Vital
     blobs[life] = bytes(comp)
 
     # Entity: ItemStruct {VTable, EntityDetailsPtr, ComponentListPtr vector @ +0x10}
@@ -853,7 +928,7 @@ def build_fake():
     struct.pack_into("<Q", g, 0x50 + 4 * 16, ingame)      # States[4] = InGameState
     blobs[gsobj] = bytes(g)
     blobs[state_arr] = struct.pack("<2Q", ingame, 0)       # First/Last: current = *(Last-0x10)
-    ig = bytes(0x290) + struct.pack("<Q", area)            # InGameState+0x290 = AreaInstance
+    ig = bytes(area_data) + struct.pack("<Q", area)   # InGameState+area_data = AreaInstance
     blobs[ingame] = ig
     blobs[gs_global] = struct.pack("<Q", gsobj)
 
@@ -905,24 +980,47 @@ def selftest():
     print(f"  confirm_direct: подтверждённых {len(fast)}, {lp_line}")
     ok = ok and len(fast) > 0 and bool(off) and off[0][0] == 0x5B8
 
+    # Ward/Rage по значениям (--ward/--rage): один проход по окну Life, подтверждение Vital'а
+    # теми же проверками, что у Mana/ES (vtable в модуле, back-pointer на Life, Reserved, stat-id)
+    mem.size = 0x4AD4265          # validate() сверяет vtable с диапазоном главного модуля
+    vit_o = dict(ps.OFFS["rev33"])
+    t0 = fast[0]["TotalOff"]
+    vit_o["VitalTotal"] = t0
+    vit_o["Health"] = fast[0]["HealthOff"] - t0
+    vit_o["Mana"] = fast[0]["ManaOff"]
+    vit_o["EnergyShield"] = fast[0]["ESOff"]
+    vit_o["VitalBackPtr"] = fast[0]["BackPtrOff"]
+    ward = find_vital_offset(mem, "Ward", 840, 840, vit_o, 0x600000)
+    rage = find_vital_offset(mem, "Rage", 30, 15, vit_o, 0x600000)
+    ok_vitals = ward == 0x314 and rage == 0x2CC
+    print(f"  Ward/Rage по значениям: WardOff {'0x%X' % ward if ward is not None else '—'} "
+          f"(ожидаем 0x314), RageOff {'0x%X' % rage if rage is not None else '—'} "
+          f"(ожидаем 0x2CC) -> {ok_vitals}")
+    ok = ok and ok_vitals
+
     # круг --save / --offs-file: записать расклад и прочитать его обратно теми же ключами
     r = fast[0]
-    data = {"HealthOff": r["HealthOff"], "TotalOff": r["TotalOff"],
-            "ManaOff": r["ManaOff"] + r["TotalOff"], "ESOff": r["ESOff"] + r["TotalOff"],
-            "BackPtrOff": r["BackPtrOff"], "ReservedOff": r["ReservedOff"],
-            "CurrentOff": r["CurrentOff"], "LocalPlayers": off[0][0]}
+    data = build_save_dict(r, {"WardOff": ward, "RageOff": rage}, "0.5.5h", [off[0][0]])
     path = "offsets_selftest.json"
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(data, fh)
     back = json.load(open(path, encoding="utf-8"))
     t = back["TotalOff"]
-    round_ok = (back["HealthOff"] - t == 0x1A8 and back["ManaOff"] - t == 0x200
-                and back["ESOff"] - t == 0x240 and back["CurrentOff"] == 0x38
+    round_ok = (back["GameVersion"] == "0.5.5h" and back["HealthOff"] - t == 0x1A8
+                and back["ManaOff"] - t == 0x200
+                and back["ESOff"] - t == 0x240 and back["WardOff"] - t == 0x2E0
+                and back["RageOff"] - t == 0x298 and back["CurrentOff"] == 0x38
                 and back["LocalPlayers"] == 0x5B8)
     print(f"  круг --save/--offs-file: Health Vital 0x{back['HealthOff'] - t:X}, "
-          f"Mana 0x{back['ManaOff'] - t:X}, ES 0x{back['ESOff'] - t:X}, Current 0x{back['CurrentOff']:X}, "
-          f"LocalPlayers 0x{back['LocalPlayers']:X} -> {round_ok}")
+          f"Mana 0x{back['ManaOff'] - t:X}, ES 0x{back['ESOff'] - t:X}, "
+          f"Ward 0x{back['WardOff'] - t:X}, Rage 0x{back['RageOff'] - t:X}, "
+          f"Current 0x{back['CurrentOff']:X}, LocalPlayers 0x{back['LocalPlayers']:X} -> {round_ok}")
     ok = ok and round_ok
+
+    # путь --save при нуле подтверждённых раскладов: не падать (IndexError на sig[3] был багом)
+    empty = build_save_dict(None, {}, None, [])
+    print(f"  --save без подтверждённого расклада: None ({empty is None}), без исключения")
+    ok = ok and empty is None
 
     ent_hits = scan_pointers(mem, regions, [r["Entity"] for r in conf] + [0x400000])
     ent_sites = [s for lst in ent_hits.values() for s in lst]
@@ -931,6 +1029,14 @@ def selftest():
     for v in area:
         print(f"  LocalPlayers vector @0x{v['vector']:X} index {v['index']} count {v['count']} "
               f"(AreaInstance+0x{v['vector'] - 0x200000:X})")
+
+    # AreaInstanceData двигается патчем: xref от InGameState без захардкоженного числа
+    mem3 = build_fake(0x2A0)
+    got = find_area_data(mem3, 0xC20000, 0x400000)
+    ok_xref = (0x2A0, 0x5B8, 1) in got
+    print(f"  xref AreaInstanceData (перенесён на 0x2A0): "
+          f"{[(hex(p), hex(d), c) for p, d, c in got]} -> {ok_xref}")
+    ok = ok and ok_xref
     return ok
 
 
@@ -969,12 +1075,52 @@ def bench(n_mb, hits_per_mb=4):
           f"кандидатов {len(cands)}, подтверждённых {len(confirmed)}")
 
 
-def locate_area(mem, rev=None, verbose=True):
+def find_area_data(mem, ingame, entity, span_i=SPAN_I, span_a=SPAN_A):
+    """AreaInstanceData и LocalPlayers без захардкоженных чисел: xref от InGameState.
+
+    Поле AreaInstance двигается патчем (rev34: `InGameState+0x290`; в 0.5.5h оно даёт 0),
+    поэтому смещение находится поиском: окно `InGameState..+span_i`, каждый u64 = a
+    (кандидат на AreaInstance) проверяется окном `a..+span_a` на std::vector {First,Last,End},
+    первый элемент которого == подтверждённый Entity игрока. Возвращает
+    [(смещение AreaInstance от InGameState, смещение LocalPlayers внутри AreaInstance, count)]
+    по возрастанию смещения. Чтений: одно окно InGameState + окно на каждый кандидат.
+    """
+    import find_vital as fv          # ленивый импорт: find_vital импортирует find_offsets
+    buf = fv.read_window(mem, ingame, span_i)
+    out = []
+    # границы: указатель может стоять на последних 8 байтах окна (`len - 8`),
+    # range(0, len - 8, 8) его исключает; вектор требует 24 байт (`len - 24`)
+    for p in range(0, len(buf) - 7, 8):
+        a = struct.unpack_from("<Q", buf, p)[0]
+        if not a:
+            continue
+        ab = fv.read_window(mem, a, span_a)
+        if not ab:
+            continue
+        for d in range(0, len(ab) - 23, 8):
+            first, last, end = struct.unpack_from("<3Q", ab, d)
+            if not first or last <= first or last > end or (last - first) % 8:
+                continue
+            count = (last - first) // 8
+            if not 0 < count <= 64:
+                continue
+            if mem.rd_u64(first) != entity:     # LocalPlayers[0] = Entity локального игрока
+                continue
+            out.append((p, d, count))
+            break
+    return out
+
+
+def locate_area(mem, entity=None, rev=None, verbose=True):
     """AreaInstance для шага LocalPlayers: та же цепочка, что poe_scan.py (A)-(E).
 
     сигнатура -> статическая GameStates* -> GameState+States[4] -> InGameState+AreaInstanceData.
     Читается ~10 раз, поэтому вызывается после скана значений (адрес зоны не должен быть
     протухшим: вход в зону пересоздаёт AreaInstance).
+
+    Если смещение AreaInstanceData прошлой ревизии даёт 0 (поле двигается патчем), оно
+    находится xref'ом от InGameState (`find_area_data`); для этого нужен `entity` —
+    подтверждённый игроk, по нему отличимы чужие указатели.
     """
     import poe_scan as ps
     o = dict(ps.OFFS[rev or ps.DEFAULT_REV])
@@ -1003,11 +1149,26 @@ def locate_area(mem, rev=None, verbose=True):
             print("  AreaInstance: InGameState == 0 (загрузка/меню)")
         return None
     area = mem.rd_u64(ingame + o["AreaInstanceData"])
-    if not area:
+    if area:
+        return area
+    if not entity:
         if verbose:
-            print(f"  AreaInstance: InGameState+0x{o['AreaInstanceData']:X} == 0")
+            print(f"  AreaInstance: InGameState+0x{o['AreaInstanceData']:X} == 0 и Entity неизвестен — "
+                  f"AreaInstanceData не найти")
         return None
-    return area
+    found = find_area_data(mem, ingame, entity)
+    if not found:
+        if verbose:
+            print(f"  AreaInstance: InGameState+0x{o['AreaInstanceData']:X} == 0, xref от InGameState "
+                  f"(окно 0x{SPAN_I:X}) не дал указателя на AreaInstance — зона не загружена?")
+        return None
+    p, d, count = found[0]
+    if verbose:
+        print(f"  AreaInstanceData прошлой ревизии (0x{o['AreaInstanceData']:X}) даёт 0; найден xref'ом: "
+              f"InGameState+0x{p:X}, LocalPlayers @AreaInstance+0x{d:X} count {count}")
+        for p2, d2, c2 in found[1:4]:
+            print(f"    ещё кандидат: InGameState+0x{p2:X}, LocalPlayers+0x{d2:X} count {c2}")
+    return ingame + p
 
 
 def main():
@@ -1015,9 +1176,18 @@ def main():
     ap.add_argument("--hp", type=int, help="максимальное HP персонажа (Total)")
     ap.add_argument("--mana", type=int, help="максимальная мана (Total)")
     ap.add_argument("--es", type=int, help="максимальный энергетический щит (Total)")
-    ap.add_argument("--current-hp", type=int, help="текущее HP, для смещения Current")
-    ap.add_argument("--current-mana", type=int)
-    ap.add_argument("--current-es", type=int)
+    ap.add_argument("--current-hp", type=int,
+                    help="текущее HP (не полное), для смещения CurrentOff")
+    ap.add_argument("--ward", type=int, metavar="N",
+                    help="максимум Ward (Total): искать смещение WardOff в Life-компоненте игрока")
+    ap.add_argument("--rage", type=int, metavar="N",
+                    help="максимум Rage (Total): искать смещение RageOff в Life-компоненте игрока")
+    ap.add_argument("--current-ward", type=int, metavar="N",
+                    help="текущий Ward (+2 к скору кандидата)")
+    ap.add_argument("--current-rage", type=int, metavar="N",
+                    help="текущий Rage (+2 к скору кандидата)")
+    ap.add_argument("--vital-types", default="u32",
+                    help="типы для новых Vital'ов: u32,i32,u16,i16,u64,i64 (по умолчанию u32)")
     ap.add_argument("--pid", type=int, help="PID процесса (поиск по имени, если не задан)")
     ap.add_argument("--selftest", action="store_true", help="проверка алгоритма на синтетической памяти")
     ap.add_argument("--bench", type=int, metavar="МБ", help="замер стадий на синтетике заданного объёма")
@@ -1090,13 +1260,15 @@ def main():
         ent_hits = scan_pointers(mem, regions, [r["Entity"] for r in confirmed], progress=progress)
         ent_sites = [s for lst in ent_hits.values() for s in lst]
         first_hits2 = collect_first_hits(mem, regions, ent_sites, progress=progress)
-    # AreaInstance: руками не задаётся — берём из цепочки poe_scan (A)-(E)
-    area = locate_area(mem)
+    # AreaInstance: руками не задаётся — берём из цепочки poe_scan (A)-(E); если смещение
+    # AreaInstanceData прошлой ревизии даёт 0, поле находится xref'ом от InGameState
+    best_ent = max(confirmed, key=lambda r: r["Score"])["Entity"] if confirmed else None
+    area = locate_area(mem, best_ent)
     if area:
         print(f"AreaInstance найдена по цепочке: 0x{area:X}")
     else:
         print("AreaInstance не найдена: смещение LocalPlayers не вычислить "
-              "(проверь, что персонаж в игре, и что ревизия в poe_scan.py соответствует патчу)")
+              "(проверь, что персонаж в игре; для AreaInstanceData нужен подтверждённый Entity)")
     # группировка подтверждённых по раскладу (только смещения): несколько Life-объектов
     # одного расклада печатаются одним блоком
     shown = {}
@@ -1140,34 +1312,44 @@ def main():
         if ranked:
             lp = [off for off, _, _ in ranked]      # первый — лучший кандидат для --save
             print(f"    лучший кандидат: LocalPlayers=0x{ranked[0][0]:X}")
+    vital_keys = {}
+    if shown and (args.ward is not None or args.rage is not None):
+        # расклад этого прогона (по подтверждённому кандидату): Vital'ы ищем теми же
+        # TotalOff/CurrentOff/BackPtrOff/ReservedOff, что нашли для HP/Mana/ES
+        row = max(shown.items(), key=lambda kv: kv[1]["Score"])[1]["rows"][0]
+        t = row["TotalOff"]
+        vit_o = dict(ps.OFFS[ps.DEFAULT_REV])
+        vit_o["VitalTotal"] = t
+        vit_o["Health"] = row["HealthOff"] - t
+        vit_o["Mana"] = row["ManaOff"]            # в кандидате ManaOff/ESOff — основы Vital'ов
+        vit_o["EnergyShield"] = row["ESOff"]
+        vit_o["VitalBackPtr"] = row["BackPtrOff"]
+        if row["CurrentOff"] is not None:
+            vit_o["VitalCurrent"] = row["CurrentOff"]
+        if row["ReservedOff"] is not None:
+            vit_o["ReservedPercent"] = row["ReservedOff"]
+        print(f"поиск новых Vital'ов: Life @0x{row['Life']:X}, окно 0x{VITAL_SPAN:X}")
+        for label, total, cur in (("Ward", args.ward, args.current_ward),
+                                  ("Rage", args.rage, args.current_rage)):
+            if total is None:
+                continue
+            off = find_vital_offset(mem, label, total, cur, vit_o, row["Life"],
+                                    types=args.vital_types)
+            if off is not None:
+                vital_keys[f"{label}Off"] = off
+                print(f"  в offsets.json: \"{label}Off\": {off}")
     if args.save:
         # расклад статичен для билда (структурные смещения), адреса кучи - нет:
         # после рестарта достаточно poe_scan.py --offs-file <файл>
-        sig, d = max(shown.items(), key=lambda kv: kv[1]["Score"]) if shown else \
-            ((None, None), None)
-        if sig is None:
+        if not shown:
             print(f"{args.save} не записан: подтверждённого расклада нет")
         else:
-            data = {}
-            if gv:
-                # версия патча игры первой строкой: статична, как смещения; имя релизного архива
-                data["GameVersion"] = gv
-            else:
+            d = max(shown.values(), key=lambda v: v["Score"])
+            data = build_save_dict(d["rows"][0], vital_keys, gv, lp)
+            if not gv:
                 print(f"WARN: GameVersion не записан — источник версии не найден "
                       f"(logs/LatestClient.txt, fallback VERSIONINFO)")
-            data["HealthOff"] = sig[0]
-            data["TotalOff"] = sig[3]
-            data["ManaOff"] = sig[1] + sig[3]
-            data["ESOff"] = sig[2] + sig[3]
-            data["BackPtrOff"] = sig[5]
-            data["Score"] = d["Score"]
-            if sig[6] is not None:
-                data["ReservedOff"] = sig[6]
-            if sig[4] is not None:
-                data["CurrentOff"] = sig[4]
-            if lp:
-                data["LocalPlayers"] = lp[0]
-            else:
+            if not lp:
                 print("  LocalPlayers не записан: AreaInstance не найдена — файл не пройдёт шаг (F) "
                       "в poe_scan.py; проверь, что персонаж в игре")
             with open(args.save, "w", encoding="utf-8") as fh:

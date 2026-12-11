@@ -5,6 +5,7 @@
 
     python poe_scan.py                 # живой запуск: найти процесс и прочитать значения
     python poe_scan.py --file          # офлайн-проверка: сигнатура в файле бинарника
+    python poe_scan.py --file --exe "C:/Games/Path of Exile 2/PathOfExile.exe"   # явный exe
     python poe_scan.py --rev rev32     # смещения ревизии 32
     python poe_scan.py --selftest      # цепочка на синтетике (офлайн, без процесса)
     python poe_scan.py --offs-file offsets.json --values   # только HP/Mana/ES, без трассировки
@@ -44,7 +45,7 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8")     # SystemExit/argparse пишут в stderr
 
-EXE_PATH = r"D:/Games/Path of Exile 2/PathOfExile.exe"
+EXE_PATH = r"C:/Games/Path of Exile 2/PathOfExile.exe"   # офлайн-скан --file (--exe переопределяет)
 TARGET_NAMES = ("PathOfExile.exe", "PathOfExile_x64.exe", "PathOfExileSteam.exe", "PathOfExile_KG.exe")
 
 # Смещения по ревизиям (по извлечённым C#-срезам ауры POE2-Mem, см. research/REPORT.md §6-7)
@@ -82,7 +83,12 @@ DEFAULT_REV = "rev34"        # ревизия, проверенная живым
 
 
 def build_pattern():
-    """Собирает regex из строки шаблона; '?' = маска, '^' = позиция якоря (disp32)."""
+    r"""Собирает regex из строки шаблона; '?' = маска, '^' = позиция якоря (disp32).
+
+    Маска — `[\s\S]`, не `.`: в bytes-regex точка не матчит байт 0x0A, и паттерн
+    теряет ВСЕ совпадения, когда disp32 якоря содержит 0x0A (патч 0.5.5h: disp
+    72223259 = 1b 0a 4e 04 -> «0 совпадений» при целом, живом паттерне).
+    """
     toks = TEMPLATE.split()
     chunks, anchor, byte_index = [], None, 0
     for t in toks:
@@ -90,7 +96,7 @@ def build_pattern():
             anchor = byte_index
             continue
         if t == "??":
-            chunks.append(b".")
+            chunks.append(b"[\\s\\S]")
             byte_index += 1
         else:
             chunks.append(re.escape(bytes.fromhex(t)))
@@ -237,9 +243,9 @@ def game_version(exe_path, pid=None):
 
 
 def game_version_short(full):
-    """Версия патча для GameVersion и имени архива: "0.5.5f" -> "0.5.5f" (буквенный хвост
-    патча сохраняется), "1.4.0.51299" -> "1.4.0" (первые 3 части, build-номер отбрасывается),
-    "2.103.3 (2026-10-26)" -> "2.103.3"; None при пустом входе."""
+    """Версия патча для GameVersion и имени архива: "0.5.5f" -> "0.5.5f", "0.5.5h" -> "0.5.5h"
+    (буквенный хвост патча сохраняется), "1.4.0.51299" -> "1.4.0" (первые 3 части,
+    build-номер отбрасывается), "2.103.3 (2026-10-26)" -> "2.103.3"; None при пустом входе."""
     if not full:
         return None
     parts = full.split(".")[:3]
@@ -254,9 +260,13 @@ def game_version_short(full):
         if not core:
             break
         out.append(core)
-    # буквенный хвост патча (0.5.5f) оставляем в третьей части
-    if len(out) == 3 and len(parts[2]) > len(out[2]) and parts[2][len(out[2])] in "abcdefg":
-        out[2] += parts[2][len(out[2])]
+    # буквенный хвост патча (0.5.5f, 0.5.5h) оставляем в третьей части. Набор a–g
+    # (2026-11-08) терял h и далее: 0.5.5h печатался как 0.5.5, имя архива и тег
+    # релиза теряли хвост патча.
+    if len(out) == 3 and len(parts[2]) > len(out[2]):
+        tail = parts[2][len(out[2])]
+        if tail.isascii() and tail.isalpha():
+            out[2] += tail
     return ".".join(out) if out else None
 
 
@@ -413,10 +423,16 @@ def chain(mem, o, quiet=False, out=None):
     ptrs = [struct.unpack_from("<2Q", states, i * 16)[0] for i in range(o["TOTAL"])]
     ingame = ptrs[4]
     p(f"(D) States @+0x{o['States']:X}, {o['TOTAL']}×16; InGameState(4) @ 0x{ingame:X}")
+    if not ingame:
+        raise SystemExit("(D) InGameState = 0 — игра в меню (главное меню/логин/загрузка): "
+                         "цепочка дальше не идёт, смещения этим не проверяются")
 
     # (E) AreaInstanceData
     area = mem.rd_u64(ingame + o["AreaInstanceData"])
     p(f"(E) AreaInstance @ 0x{area:X} (InGameState+0x{o['AreaInstanceData']:X})")
+    if not area:
+        raise SystemExit("(E) AreaInstance = 0 — зона не загружена (меню/переход): войди в зону "
+                         "с персонажем и повтори скан, смещения этим не проверяются")
 
     # (F) LocalPlayers: поле патчами сдвигается — при непопадании ищем в окрестности ±0x40
     off_lp = o["LocalPlayers"]
@@ -782,9 +798,10 @@ def live_run(o, fps, pid_hint):
         mem.close()
 
 
-def offline_file_check():
+def offline_file_check(exe=None):
     """Скан сигнатуры по файлу бинарника (без процесса) и перевод совпадений в VA."""
-    data = open(EXE_PATH, "rb").read()
+    exe = exe or EXE_PATH
+    data = open(exe, "rb").read()
     pe = struct.unpack_from("<I", data, 0x3C)[0]
     nsec = struct.unpack_from("<H", data, pe + 6)[0]
     opt = struct.unpack_from("<H", data, pe + 0x14)[0]
@@ -807,10 +824,11 @@ def offline_file_check():
         disp = struct.unpack_from("<i", data, m.start() + anchor)[0]
         va = off_to_va(m.start() + anchor)
         hits.append((m.start(), va, disp, va + disp + 4))
-    print(f"файл {EXE_PATH}: {len(hits)} совпадение(й)")
+    print(f"файл {exe}: {len(hits)} совпадение(й)")
     for i, va, disp, tgt in hits:
-        print(f"  file 0x{i:X}  VA(anchor) 0x{va:X}  disp {disp:+d}  -> target VA 0x{tgt:X}")
-    print("  сравнение с живым логом rev33: GameStates = base+0x45EE348 (base=0x7FF712410000)")
+        print(f"  file 0x{i:X}  VA(anchor) 0x{va:X}  disp {disp:+d}  -> GameStates RVA 0x{tgt:X}")
+    # RVA глобальной GameStates меняется патчем (rev33: base+0x45EE348, 0.5.5h: base+0x45EF380):
+    # она ни хардкода, ни в offsets.json не зашивается — disp32 читается из памяти в рантайме.
 
 
 def selftest():
@@ -838,7 +856,8 @@ if __name__ == "__main__":
     if "--rev" in args:
         rev = args[args.index("--rev") + 1]
     if "--file" in args:
-        offline_file_check()
+        exe = args[args.index("--exe") + 1] if "--exe" in args else None
+        offline_file_check(exe)
         raise SystemExit(0)
 
     o = dict(OFFS[rev])
@@ -872,8 +891,8 @@ if __name__ == "__main__":
                 o[name] = kv[k] - t
         if "CurrentOff" in kv:
             o["VitalCurrent"] = kv["CurrentOff"]
-        if "BackPtrOff" in kv:
-            o["VitalBackPtr"] = kv["BackPtrOff"]
+        # BackPtrOff из offsets.json (back-pointer Vital'а на Life) в poe_scan.py не читается:
+        # цепочка берёт Life из ComponentLookUp по имени, а Vital'ы — из Life. Ключ игнорируется.
         if "ReservedOff" in kv:
             o["ReservedPercent"] = kv["ReservedOff"]
         # смещения цепочки передаются своими именами (найдены живым сканом / selftest)

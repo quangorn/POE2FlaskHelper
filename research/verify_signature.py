@@ -2,7 +2,7 @@
 import re
 import struct
 
-EXE = r"D:/Games/Path of Exile 2/PathOfExile.exe"
+EXE = r"C:/Games/Path of Exile 2/PathOfExile.exe"
 data = open(EXE, "rb").read()
 
 # --- PE sections ---
@@ -41,7 +41,9 @@ target_static = 0x7FF7169FE348
 # --- signature scan ---
 prefix = bytes.fromhex("4883EC")          # 48 83 EC ??
 mid = bytes.fromhex("488BF133ED48392D")   # 48 8B F1 33 ED 48 39 2D
-pat = re.compile(re.escape(prefix) + b"." + re.escape(mid))
+# маска `[\s\S]`: точка в bytes-regex не матчит 0x0A, и disp32 с байтом 0x0A
+# (0.5.5h: disp = 1b 0a 4e 04) терял все совпадения
+pat = re.compile(re.escape(prefix) + b"[\\s\\S]" + re.escape(mid))
 
 hits = []
 for m in pat.finditer(data):

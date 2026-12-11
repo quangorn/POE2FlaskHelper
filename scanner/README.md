@@ -22,7 +22,8 @@ For a live run you need the game client running and a character in a location.
 
 ```
 python poe_scan.py                              # find PathOfExile*.exe → signature scan → chain → HP/MP/ES/Ward/Rage
-python poe_scan.py --file                       # offline: signature in the binary file (1 match → VA 0x45EE348)
+python poe_scan.py --file                       # offline: signature in the binary file (1 match → GameStates RVA 0x45EF380 in 0.5.5h)
+python poe_scan.py --file --exe "C:/Games/Path of Exile 2/PathOfExile.exe"   # an explicit exe path
 python poe_scan.py --rev rev32                  # offsets of another revision
 python poe_scan.py --selftest                   # chain on synthetic data, no game process
 python poe_scan.py --live --fps 2               # live mode: one HP/Mana/ES line, redrawn 2 times/s (Ctrl+C exits)
@@ -47,9 +48,10 @@ Options:
 
 | Option | Meaning |
 |---|---|
-| `--file` | signature scan in the binary file (`EXE_PATH`), no process |
+| `--file` | signature scan in the binary file (`EXE_PATH` — the installed client), no process |
+| `--exe PATH` | the exe file for `--file` (default `EXE_PATH = C:/Games/Path of Exile 2/PathOfExile.exe`) |
 | `--rev NAME` | offsets of the revision (`rev34` by default — the current patch, verified by a live run; `rev33`, `rev32`, `rev2025-10-11` exist; rev34: LocalPlayers +8 and vitals `Ward @+0x2E0`, `Rage @+0x298`) |
-| `--offs K=0x..,…` | offsets fed by hand: `HealthOff`, `TotalOff`, `CurrentOff`, `ManaOff`, `ESOff`, `WardOff`, `RageOff`, `BackPtrOff`, `ReservedOff`, `LocalPlayers` |
+| `--offs K=0x..,…` | offsets fed by hand: `HealthOff`, `TotalOff`, `CurrentOff`, `ManaOff`, `ESOff`, `WardOff`, `RageOff`, `ReservedOff`, `LocalPlayers` and the chain keys (`CurrentStatePtr`, `States`, `TOTAL`, `AreaInstanceData`, `EntityId`, `EntityIsValid`, `EntityDetailsName`, `EntityDetailsLookup`, `CLU_Bucket`, `ReservedFlat`); `BackPtrOff` is accepted and ignored (the chain does not walk a Vital by back-pointer) |
 | `--offs-file FILE` | the same from JSON (the same keys as `--offs`); non-numeric values (the string `GameVersion`) are skipped |
 | `--pid N` | the process PID (otherwise the search is by name) |
 | `--values` | suppresses the step (A)–(J) tracing, prints the vitals (HP/Mana/ES/Ward/Rage) |
@@ -86,6 +88,8 @@ python find_offsets.py --pid 11436 ...
 python find_offsets.py --selftest          # algorithm check on synthetic data (rev33 layout)
 python find_offsets.py --bench 32          # stage timings on synthetic data of the given size (MB)
 python find_offsets.py --hp 7025 --mana 949 --es 182 --current-hp 6374 --tol 0 --save offsets.json
+python find_offsets.py --hp 7025 --mana 949 --es 182 --current-hp 6374 --ward 840 --rage 30 \
+    --current-ward 840 --current-rage 15 --tol 0 --save offsets.json    # + WardOff, RageOff
 ```
 
 Options:
@@ -93,7 +97,11 @@ Options:
 | Option | Meaning |
 |---|---|
 | `--hp/--mana/--es N` | the maximum (Total) values of the current character |
-| `--current-hp/--current-mana/--current-es N` | the current values; `--current-hp` gives the `Current` offset at once |
+| `--current-hp N` | the current HP (not the full one); it gives the `CurrentOff` at once — `Current` sits at the same offset in every Vital, so the Mana/ES currents are read from it for free |
+| `--ward N` | the maximum Ward (Total): `WardOff` is searched in the Life window in one pass, the Vital is confirmed the same way as Mana/ES |
+| `--rage N` | the maximum Rage (Total): `RageOff` is searched the same way |
+| `--current-ward N` / `--current-rage N` | the current Ward/Rage; the value at the candidate's `CurrentOff` gives +2 to the score |
+| `--vital-types STR` | int types for new vitals (`u32,i32,u16,i16,u64,i64`), default `u32` |
 | `--pid N` | the process PID (otherwise the search is by name) |
 | `--anchor K=0x..,…` | baked anchor: `HealthOff` (Total Health inside Life), `TotalOff` (Total inside Vital), `BackPtrOff` (the Vital's back-pointer to Life), `ManaGap` (Health→Mana), `EsGap` (Mana→ES), `ReservedOff`. Missing keys are taken from the baked `ANCHOR` |
 | `--tol N` | tolerance around the anchor (default 8 bytes; `--tol 0` — strict at the anchor) |
@@ -115,6 +123,11 @@ Logic:
 4. Backtrace: find pointers to Life → the std::vector `ComponentListPtr`
    (`First = site − 8k`), Entity = vector − 0x10, check `IsValid == 0xC` / `Id`; then
    pointers to Entity → the std::vector `LocalPlayers` → the offset inside AreaInstance.
+5. `AreaInstanceData` (the AreaInstance pointer inside InGameState) is found **by the tool**:
+   the chain (A)–(E) gives InGameState, the window `InGameState..0x2000` is scanned for
+   pointers, and each candidate is checked in the AreaInstance window for a std::vector
+   whose first element is the confirmed Entity. The field moves by patch (rev34: `+0x290`,
+   in 0.5.5h it gives 0) — no numbers are passed by hand.
 
 Confirming a candidate is direct reading, not a 16 GB scan: `Life+0x08` is the pointer
 to Entity, `Entity+0x8C == 0xC`, the component vector `Entity+0x10` contains the Life
@@ -214,8 +227,8 @@ written.
 running game, see above); the application ignores it, and the release archive name is
 built from it. `WardOff`/`RageOff` are vitals added by the 1.4.0 patch (Total
 positions inside Life, the same semantics as HealthOff/ManaOff/ESOff; bases @+0x2E0
-and @+0x298, Life index 4). Found by the scanner `find_vital.py`; their Reserved is
-zero.
+and @+0x298, Life index 4). Found by `find_offsets.py --ward … --rage …` (the same run
+writes them into `--save`); their Reserved is zero.
 
 The keys are the same as of `--offs`. `LocalPlayers` is mandatory: without it the
 chain does not reach the player list. Heap addresses (`Life`, `Entity`,
@@ -225,7 +238,7 @@ The working cycle (offsets are found once per patch, after that the scan is not
 needed):
 
 ```
-python find_offsets.py --hp 7025 --mana 949 --es 182 --current-hp 6374 --tol 0 --save offsets.json
+python find_offsets.py --hp 7025 --mana 949 --es 182 --current-hp 6374 --ward 840 --rage 30 --tol 0 --save offsets.json
 python poe_scan.py --offs-file offsets.json           # after a restart: PID, ImageBase, chain — on their own
 ```
 
@@ -244,3 +257,49 @@ serves as an algorithm check, not as data of the current build.
 The synthetic data was extended to GameState (`CurrentStatePtr @+0x10`,
 `States 13×16 @+0x50`, `InGameState(4) → AreaInstance @+0x290`). The chain defects
 found on this run are analyzed in section 11 of `../research/REPORT.md`.
+
+## New game patch: the offset update procedure
+
+Offsets and the anchor are per patch; the check is done once per patch, in this order
+(everything is read-only, the game may be running):
+
+1. **Patch version.** `python poe_scan.py` prints `GameVersion <patch>` from
+   `logs/LatestClient.txt` (`poe2_production/tags/0.5.5h`). Compare it with the
+   `GameVersion` key of the root `offsets.json`: a different value means a new patch and
+   the offsets have to be re-checked. The letter tail (`0.5.5f`, `0.5.5h`) is kept: it
+   goes into the archive name and the release tag.
+2. **Anchor (signature).** `python poe_scan.py --file` — scan in the binary file: exactly
+   **1 match**, printing `VA(anchor)` (the anchor RVA) and the RVA of the global
+   `GameStates*`. 0 matches means the pattern does not match: first check the mask (a
+   masked byte is written `[\s\S]`; in a bytes regex `.` does not match `0x0A`, and the
+   anchor disp32 often contains `0x0A`), then look for `48 8B F1 33 ED 48 39 2D` in the
+   file; if the pattern body is gone, a new anchor is built by disassembling the
+   `cmp [rip+disp32], reg` site around the `GameStates*` accessor, checking that the
+   match is unique.
+3. **Live chain.** The character is **in a zone** (not in the menu: in the menu
+   `InGameState = 0` and `AreaInstance = 0`). `python poe_scan.py` prints the (A)–(J)
+   trace and the values. A moved `LocalPlayers` is found by the scanner itself and
+   printed as `(F) ! ... shifted by +0x8 -> +0x5C0` — those are the new offsets, pass
+   them as `--offs LocalPlayers=0x…`.
+4. **If the chain breaks** at (F)/(G)/(J) (empty player list, `IsValid != 0xC`, no
+   `Life` component): use the known maximums of the current character —
+   `python find_offsets.py --hp 7025 --mana 949 --es 182 --current-hp 6374 --tol 0 --save offsets.json`;
+   the best layout prints a ready `poe_scan.py --offs HealthOff=…,TotalOff=…` command,
+   and the candidate is confirmed by it (the values must match the player). If the strict
+   anchor of the previous revision finds nothing (`0 candidates` at `--tol 0` — the field
+   moves by patch), the anchor is released: `--wide`. `AreaInstanceData` (the AreaInstance
+   pointer inside InGameState) and `LocalPlayers` are found by the tool itself: the InGameState
+   window plus an xref on the confirmed Entity, no numbers passed by hand.
+5. **New vitals** (the patch added Ward/Rage/Spirit…): inside Life they are searched by
+   `find_offsets.py` itself in one pass over the Life window — `--ward 840 --rage 30`
+   (`--current-ward/--current-rage` for the Current check), and the `WardOff`/`RageOff` keys
+   are written into the same `--save` file. `find_vital.py` is only needed for vitals outside
+   Life (owner is another component) and for non-default int types (`--types i16,u16`, heap scan).
+6. **Record the findings** as a new revision (`rev35`, …) in `OFFS` of `poe_scan.py` with
+   a comment on the deltas (what moved against the previous revision), and write the new
+   `GameVersion` into the root `offsets.json`. Run both `python poe_scan.py --selftest`
+   and `python find_offsets.py --selftest` (offline, no game).
+7. **Offsets release**: the exe code is unchanged → the version is not raised
+   (`./version.sh check` green), `./build.sh` packages the archive with the new poe2 in
+   its name, tag `v<version>-poe2-<gamever>`, body "Updated memory offsets for POE2
+   <gamever>, program code unchanged" (`docs/plan-release.md` item 8).
