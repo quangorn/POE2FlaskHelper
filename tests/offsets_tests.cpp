@@ -35,6 +35,7 @@ TEST(offsets_full_set_ok) {
     CHECK_EQ(o.EntityDetailsName, 8);
     CHECK_EQ(o.EntityDetailsLookup, 40);
     CHECK_EQ(o.CLU_Bucket, 40);
+    CHECK_EQ(o.CLU_Capacity, 32);  // optional key absent -> rev<=34 default (+0x20)
     CHECK_EQ(o.TotalOff, 52);
     CHECK_EQ(o.CurrentOff, 56);
     CHECK_EQ(o.ReservedOff, 28);
@@ -123,6 +124,28 @@ TEST(offsets_out_of_range_is_error) {
         "HealthOff":476,"ManaOff":564,"ESOff":628,"WardOff":788,"RageOff":716,
         "BackPtrOff":16,"Score":9})");
     CHECK(!z.ok);
+}
+
+// CLU_Capacity (rev35): optional key; present (48 = +0x30) overrides the default,
+// present-but-invalid is an error like the mandatory keys.
+TEST(offsets_clu_capacity_optional) {
+    auto r = poe2::offsets_parse(R"({"CurrentStatePtr":16,"States":80,"TOTAL":13,
+        "AreaInstanceData":656,"LocalPlayers":1488,"EntityId":136,"EntityIsValid":140,
+        "EntityDetailsName":8,"EntityDetailsLookup":40,"CLU_Bucket":40,"CLU_Capacity":48,
+        "TotalOff":52,"CurrentOff":56,"ReservedOff":28,"ReservedFlat":24,
+        "HealthOff":476,"ManaOff":564,"ESOff":628,"WardOff":868,"RageOff":716,
+        "BackPtrOff":16,"Score":9})");
+    REQUIRE(r.ok);
+    CHECK_EQ(r.offsets.CLU_Capacity, 48);
+    CHECK_EQ(r.offsets.LocalPlayers, 1488);
+    CHECK_EQ(r.offsets.ward_base(), 816);  // 868 - 52 = 0x330 (rev35)
+    auto bad = poe2::offsets_parse(R"({"CurrentStatePtr":16,"States":80,"TOTAL":13,
+        "AreaInstanceData":656,"LocalPlayers":1488,"EntityId":136,"EntityIsValid":140,
+        "EntityDetailsName":8,"EntityDetailsLookup":40,"CLU_Bucket":40,"CLU_Capacity":-1,
+        "TotalOff":52,"CurrentOff":56,"ReservedOff":28,"ReservedFlat":24,
+        "HealthOff":476,"ManaOff":564,"ESOff":628,"WardOff":868,"RageOff":716,
+        "BackPtrOff":16,"Score":9})");
+    CHECK(!bad.ok);
 }
 
 // S1-7: field() must map every kKeys name to its own field - "Score" is an explicit
@@ -222,17 +245,18 @@ TEST(offsets_broken_json_is_error) {
 }
 
 TEST(offsets_real_file_compatible_with_scanner) {
-    // The repo offsets.json must load through the app parser and carry rev34 values,
+    // The repo offsets.json must load through the app parser and carry rev35 values,
     // identical to what `poe_scan.py --offs-file` reads (key names/types).
     std::string text;
     REQUIRE(poe2::read_text_file(P2_REPO_OFFSETS, text));
     auto r = poe2::offsets_parse(text);
     REQUIRE(r.ok);
-    CHECK_EQ(r.offsets.LocalPlayers, 1472);   // rev34: 0x5C0 (moved +8 from rev33)
+    CHECK_EQ(r.offsets.LocalPlayers, 1488);   // rev35: 0x5D0 (moved +0x10 from rev34)
+    CHECK_EQ(r.offsets.CLU_Capacity, 48);     // rev35: bucket+0x30 (was +0x20)
     CHECK_EQ(r.offsets.health_base(), 424);
     CHECK_EQ(r.offsets.mana_base(), 512);
     CHECK_EQ(r.offsets.es_base(), 576);
-    CHECK_EQ(r.offsets.ward_base(), 736);
+    CHECK_EQ(r.offsets.ward_base(), 816);     // rev35: 868 - 52 = 0x330
     CHECK_EQ(r.offsets.rage_base(), 664);
     CHECK_EQ(r.offsets.reserved_percent(), 28);
     CHECK_EQ(r.offsets.reserved_flat(), 24);

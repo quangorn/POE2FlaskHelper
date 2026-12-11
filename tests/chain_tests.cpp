@@ -196,7 +196,8 @@ TEST(chain_life_name_past_the_chunk_cap_is_not_a_match) {
 
 TEST(chain_capacity_over_50) {
     FakeMemory m = make_ready();
-    m.put_u32(Synth::kLookup + static_cast<uint64_t>(rev34().CLU_Bucket) + 32, 51);
+    m.put_u32(Synth::kLookup + static_cast<uint64_t>(rev34().CLU_Bucket) +
+                  static_cast<uint64_t>(rev34().CLU_Capacity), 51);
     ChainCache c;
     const auto r = poe2::full_chain(m, rev34(), c);
     CHECK(!r.ok);
@@ -247,9 +248,10 @@ TEST(tick_read_budget_and_cache_reuse) {
     m.reset_reads();
     const auto t = poe2::tick(m, rev34(), c);
     REQUIRE(t.ok);
-    // ~10 reads per tick (SPEC §4.6): 10 dynamic reads + one vital block read.
+    // ~11 reads per tick (SPEC §4.6): 11 dynamic reads (incl. the separate
+    // Capacity read — CLU_Capacity is data-driven since rev35) + one vital block read.
     CHECK(t.vals[poe2::kHealth].current == Synth::hp_current);
-    CHECK_EQ(m.reads(), 11);
+    CHECK_EQ(m.reads(), 12);
     // The cached LocalPlayers offset is used: the exact-offset field is destroyed,
     // a valid vector is written at +8, and the tick must succeed with no probe reads.
     const int64_t off = rev34().LocalPlayers;
@@ -261,7 +263,7 @@ TEST(tick_read_budget_and_cache_reuse) {
     m.reset_reads();
     const auto t2 = poe2::tick(m, rev34(), c);
     CHECK(t2.ok);
-    CHECK_EQ(m.reads(), 11);   // cache reuse: no window probe happened
+    CHECK_EQ(m.reads(), 12);   // cache reuse: no window probe happened
     CHECK_EQ(c.off_lp, off + 8);
 }
 
@@ -275,7 +277,7 @@ TEST(tick_rescan_life_index_on_invalid_cache) {
     REQUIRE(t.ok);
     CHECK_EQ(c.life_index, 0);            // the rescan restored it
     // The extra reads are exactly the bucket records: record + name per entry.
-    CHECK_EQ(m.reads(), 11 + 2);
+    CHECK_EQ(m.reads(), 12 + 2);
     // A cached index beyond the bucket size also forces a rescan.
     c.life_index = 7;
     m.reset_reads();
@@ -288,7 +290,7 @@ TEST(tick_short_read_vital_block) {
     ChainCache c;
     REQUIRE(poe2::full_chain(m, rev34(), c).ok);
     m.reset_reads();
-    m.fail_on_read(11);   // the 11th read is the vital block
+    m.fail_on_read(12);   // the 12th read is the vital block
     const auto t = poe2::tick(m, rev34(), c);
     CHECK(!t.ok);
     CHECK_EQ(t.fail.step, ChainStep::VitalRead);

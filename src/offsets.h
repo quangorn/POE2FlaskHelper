@@ -20,6 +20,11 @@ struct Offsets {
     int64_t EntityDetailsName = 0;
     int64_t EntityDetailsLookup = 0;
     int64_t CLU_Bucket = 0;
+    // Capacity inside the CLU bucket, relative to CLU_Bucket. rev<=34: 0x20
+    // (one UnknownPtr after Data); rev35 (game 1.0.0): 0x30 (a second StdVector
+    // follows Data). Optional key in offsets.json: absent -> 32 (old layout),
+    // so pre-rev35 offsets.json files keep working unchanged.
+    int64_t CLU_Capacity = 32;
     int64_t TotalOff = 0;
     int64_t CurrentOff = 0;
     int64_t ReservedOff = 0;

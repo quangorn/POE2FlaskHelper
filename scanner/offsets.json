@@ -1,12 +1,14 @@
 {
+  "GameVersion": "1.0.0",
   "HealthOff": 476,
   "TotalOff": 52,
   "ManaOff": 564,
   "ESOff": 628,
-  "WardOff": 788,
+  "WardOff": 868,
   "RageOff": 716,
   "BackPtrOff": 16,
   "Score": 9,
   "CurrentOff": 56,
-  "LocalPlayers": 1472
+  "LocalPlayers": 1488,
+  "CLU_Capacity": 48
 }

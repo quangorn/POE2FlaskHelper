@@ -120,6 +120,17 @@ OffsetsResult offsets_parse(const std::string& text) {
         }
         *out[i] = v;
     }
+    // CLU_Capacity — optional key (see offsets.h): old files without it keep
+    // the rev<=34 default (32); present-but-invalid is an error like the rest.
+    if (const Json* n = root.find("CLU_Capacity")) {
+        if (!n->is_int()) {
+            add_error(r.error, "key \"CLU_Capacity\" is not an integer");
+        } else if (const int64_t v = n->as_int(); v < 0 || v > kMaxOffset) {
+            add_error(r.error, "key \"CLU_Capacity\" out of range (0..16777216)");
+        } else {
+            r.offsets.CLU_Capacity = v;
+        }
+    }
     if (!r.error.empty()) return r;
 
     // Cross-checks (SPEC §6): vital positions are Total-inside-Life, base = Off - TotalOff

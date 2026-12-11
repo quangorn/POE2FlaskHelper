@@ -229,9 +229,9 @@ TEST(scanner_chain_loss_goes_back_to_waiting_and_reuses_cache) {
     CHECK(phase_of(f.ctl) == Phase::Attached);
     CHECK_EQ(f.mem->reads(), 0);            // no signature rescan, no chain re-walk
     f.session.step();                        // the tick runs the cached chain path
-    // The cached chain is 11 reads (pinned by tick_read_budget_and_cache_reuse); a
+    // The cached chain is 12 reads (pinned by tick_read_budget_and_cache_reuse); a
     // signature pass alone would add 8 chunk reads, so this pins "no rescan".
-    CHECK_EQ(f.mem->reads(), 11);
+    CHECK_EQ(f.mem->reads(), 12);
 
     // Loss logs are rate-limited to once per 5 s (SPEC §7): this loss is inside the
     // window of the first, so the count stays 1.

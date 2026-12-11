@@ -345,16 +345,19 @@ TickResult tick(IMemoryReader& m, const Offsets& o, ChainCache& cache) {
         return r;
     }
 
-    // (J) CLU bucket {Data{First,Last,End}, UnknownPtr, Capacity}
-    uint8_t bucket[36];
-    if (m.read(*lookup + static_cast<uint64_t>(o.CLU_Bucket), bucket, sizeof bucket)
-        < sizeof bucket) {
+    // (J) CLU bucket {Data{First,Last,End}, ..., Capacity@CLU_Capacity}: rev<=34
+    // Capacity sits right after one UnknownPtr (+0x20); rev35 has a second
+    // StdVector after Data, so Capacity moved to +0x30 (offsets.json CLU_Capacity).
+    const uint64_t bucket_addr = *lookup + static_cast<uint64_t>(o.CLU_Bucket);
+    uint8_t bucket[24];
+    const auto capacity_v = rd_u32(m, bucket_addr + static_cast<uint64_t>(o.CLU_Capacity));
+    if (m.read(bucket_addr, bucket, sizeof bucket) < sizeof bucket || !capacity_v) {
         r.fail = {ChainStep::Bucket, "short read of the CLU bucket"};
         return r;
     }
     const uint64_t b_first = block_u64(bucket, 0);
     const uint64_t b_last = block_u64(bucket, 8);
-    const uint32_t capacity = block_u32(bucket, 32);
+    const uint32_t capacity = *capacity_v;
     if (capacity > kCluMaxCapacity) {
         r.fail = {ChainStep::Capacity, "Capacity=" + std::to_string(capacity) +
                                        " > 50 (offsets do not fit)"};

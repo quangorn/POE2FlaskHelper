@@ -710,12 +710,12 @@ detach (выключение сканера, разрыв цепочки) зак
 
 ```json
 {
-  "GameVersion": "0.5.5f",
+  "GameVersion": "1.0.0",
   "CurrentStatePtr": 16, "States": 80, "TOTAL": 13, "AreaInstanceData": 656,
-  "LocalPlayers": 1472, "EntityId": 136, "EntityIsValid": 140,
-  "EntityDetailsName": 8, "EntityDetailsLookup": 40, "CLU_Bucket": 40,
+  "LocalPlayers": 1488, "EntityId": 136, "EntityIsValid": 140,
+  "EntityDetailsName": 8, "EntityDetailsLookup": 40, "CLU_Bucket": 40, "CLU_Capacity": 48,
   "TotalOff": 52, "CurrentOff": 56, "ReservedOff": 28, "ReservedFlat": 24,
-  "HealthOff": 476, "ManaOff": 564, "ESOff": 628, "WardOff": 788, "RageOff": 716,
+  "HealthOff": 476, "ManaOff": 564, "ESOff": 628, "WardOff": 868, "RageOff": 716,
   "BackPtrOff": 16, "Score": 9
 }
 ```
@@ -730,7 +730,11 @@ detach (выключение сканера, разрыв цепочки) зак
   Vital'а = `Off − TotalOff`.
 - `ReservedOff` — ReservedPercent; `ReservedFlat` — ReservedFlat.
 - Все ключи, используемые приложением, обязательны. Отсутствующий, нечисловой или
-  невалидный ключ — error в лог, MessageBox, выход с кодом 2.
+  невалидный ключ — error в лог, MessageBox, выход с кодом 2. Единственное исключение —
+  `CLU_Capacity` (смещение Capacity внутри CLU bucket относительно `CLU_Bucket`):
+  необязателен, по умолчанию 32 (rev≤34: после Data один UnknownPtr); в rev35
+  (игра 1.0.0) после Data стоит второй StdVector, и Capacity переехал на +0x30 —
+  в файле 48. Присутствие с нечисловым/внедиапазонным значением — ошибка как у прочих.
 - `BackPtrOff` и `Score` приложением не используются, сохраняются ради совместимости.
 - Обновление после патча игры: `find_offsets.py --save offsets.json` (и
   `find_vital.py` при новых Vital'ах), затем файл кладётся рядом с exe.

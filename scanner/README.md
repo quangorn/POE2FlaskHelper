@@ -51,7 +51,7 @@ Options:
 | `--file` | signature scan in the binary file (`EXE_PATH` — the installed client), no process |
 | `--exe PATH` | the exe file for `--file` (default `EXE_PATH = C:/Games/Path of Exile 2/PathOfExile.exe`) |
 | `--rev NAME` | offsets of the revision (`rev34` by default — the current patch, verified by a live run; `rev33`, `rev32`, `rev2025-10-11` exist; rev34: LocalPlayers +8 and vitals `Ward @+0x2E0`, `Rage @+0x298`) |
-| `--offs K=0x..,…` | offsets fed by hand: `HealthOff`, `TotalOff`, `CurrentOff`, `ManaOff`, `ESOff`, `WardOff`, `RageOff`, `ReservedOff`, `LocalPlayers` and the chain keys (`CurrentStatePtr`, `States`, `TOTAL`, `AreaInstanceData`, `EntityId`, `EntityIsValid`, `EntityDetailsName`, `EntityDetailsLookup`, `CLU_Bucket`, `ReservedFlat`); `BackPtrOff` is accepted and ignored (the chain does not walk a Vital by back-pointer) |
+| `--offs K=0x..,…` | offsets fed by hand: `HealthOff`, `TotalOff`, `CurrentOff`, `ManaOff`, `ESOff`, `WardOff`, `RageOff`, `ReservedOff`, `LocalPlayers` and the chain keys (`CurrentStatePtr`, `States`, `TOTAL`, `AreaInstanceData`, `EntityId`, `EntityIsValid`, `EntityDetailsName`, `EntityDetailsLookup`, `CLU_Bucket`, `CLU_Capacity`, `ReservedFlat`); `BackPtrOff` is accepted and ignored (the chain does not walk a Vital by back-pointer) |
 | `--offs-file FILE` | the same from JSON (the same keys as `--offs`); non-numeric values (the string `GameVersion`) are skipped |
 | `--pid N` | the process PID (otherwise the search is by name) |
 | `--values` | suppresses the step (A)–(J) tracing, prints the vitals (HP/Mana/ES/Ward/Rage) |

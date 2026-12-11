@@ -96,7 +96,7 @@ def offsets_from_file(path, rev):
         o["ReservedPercent"] = kv["ReservedOff"]
     for key in ("CurrentStatePtr", "States", "TOTAL", "AreaInstanceData", "LocalPlayers",
                 "EntityId", "EntityIsValid", "EntityDetailsName", "EntityDetailsLookup",
-                "CLU_Bucket", "ReservedFlat"):
+                "CLU_Bucket", "CLU_Capacity", "ReservedFlat"):
         if key in kv:
             o[key] = kv[key]
     return o

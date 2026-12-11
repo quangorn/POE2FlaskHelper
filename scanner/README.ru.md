@@ -49,7 +49,7 @@ fallback для exe с ресурсом.
 | `--file` | скан сигнатуры по файлу бинарника (`EXE_PATH` — установленный клиент), без процесса |
 | `--exe PATH` | exe-файл для `--file` (по умолчанию `EXE_PATH = C:/Games/Path of Exile 2/PathOfExile.exe`) |
 | `--rev NAME` | смещения ревизии (`rev34` по умолчанию — текущий патч, проверен живым прогоном; есть `rev33`, `rev32`, `rev2025-10-11`; rev34: LocalPlayers +8 и Vital'ы `Ward @+0x2E0`, `Rage @+0x298`) |
-| `--offs K=0x..,…` | смещения подаются вручную: `HealthOff`, `TotalOff`, `CurrentOff`, `ManaOff`, `ESOff`, `WardOff`, `RageOff`, `ReservedOff`, `LocalPlayers` и цепочные (`CurrentStatePtr`, `States`, `TOTAL`, `AreaInstanceData`, `EntityId`, `EntityIsValid`, `EntityDetailsName`, `EntityDetailsLookup`, `CLU_Bucket`, `ReservedFlat`); `BackPtrOff` принимается и игнорируется (цепочка Vital'ы по back-pointer не обходит) |
+| `--offs K=0x..,…` | смещения подаются вручную: `HealthOff`, `TotalOff`, `CurrentOff`, `ManaOff`, `ESOff`, `WardOff`, `RageOff`, `ReservedOff`, `LocalPlayers` и цепочные (`CurrentStatePtr`, `States`, `TOTAL`, `AreaInstanceData`, `EntityId`, `EntityIsValid`, `EntityDetailsName`, `EntityDetailsLookup`, `CLU_Bucket`, `CLU_Capacity`, `ReservedFlat`); `BackPtrOff` принимается и игнорируется (цепочка Vital'ы по back-pointer не обходит) |
 | `--offs-file FILE` | то же из JSON (те же ключи, что в `--offs`); нечисловые значения (строковый `GameVersion`) пропускаются |
 | `--pid N` | PID процесса (иначе поиск по имени) |
 | `--values` | подавляет трассировку шагов (A)–(J), печатает Vital'ы (HP/Mana/ES/Ward/Rage) |

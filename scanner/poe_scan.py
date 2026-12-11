@@ -50,35 +50,52 @@ TARGET_NAMES = ("PathOfExile.exe", "PathOfExile_x64.exe", "PathOfExileSteam.exe"
 
 # Смещения по ревизиям (по извлечённым C#-срезам ауры POE2-Mem, см. research/REPORT.md §6-7)
 OFFS = {
-    # rev34: текущий патч (проверено живым прогоном 2026-11-07): от rev33 отличается
+    # rev35: патч 1.0.0 (проверено живым прогоном 2026-12-11): от rev34 отличается
+    # LocalPlayers 0x5C0 -> 0x5D0 (+0x10) и CLU_Capacity: в bucket после Data-вектора
+    # вместо одного UnknownPtr теперь полноценный второй вектор, поэтому Capacity
+    # переехал с bucket+0x20 на bucket+0x30 (на +0x20 лежит указатель, его младшие
+    # 32 бита и читались как Capacity=1174776720 > 50). Сам Data-вектор bucket'а
+    # остался на CLU_Bucket=0x28, имена и Life index совпали. Ward: find_offsets
+    # на новом патче дал WardOff=868 (Total@+0x364) -> основа Vital'а 0x330.
+    "rev35": dict(CurrentStatePtr=0x10, States=0x50, TOTAL=13, AreaInstanceData=0x290,
+                  LocalPlayers=0x5D0, EntityId=0x88, EntityIsValid=0x8C,
+                  EntityDetailsName=0x08, EntityDetailsLookup=0x28, CLU_Bucket=0x28,
+                  CLU_Capacity=0x30,
+                  Health=0x1A8, Mana=0x200, EnergyShield=0x240, Ward=0x330, Rage=0x298,
+                  VitalTotal=0x34, VitalCurrent=0x38, ReservedFlat=0x18, ReservedPercent=0x1C),
+    # rev34: предыдущий патч (проверено живым прогоном 2026-11-07): от rev33 отличается
     # LocalPlayers 0x5B8 -> 0x5C0 (+8) и добавленными Vital'ами Ward @+0x2E0 (Total@+0x314,
     # Current@+0x38) и Rage @+0x298 (Total@+0x2CC, Life index 4; Reserved flat=0 pct=0).
     # Разовые сканы find_ward/find_vital. Цепочка совпала.
     "rev34": dict(CurrentStatePtr=0x10, States=0x50, TOTAL=13, AreaInstanceData=0x290,
                   LocalPlayers=0x5C0, EntityId=0x88, EntityIsValid=0x8C,
                   EntityDetailsName=0x08, EntityDetailsLookup=0x28, CLU_Bucket=0x28,
+                  CLU_Capacity=0x20,
                   Health=0x1A8, Mana=0x200, EnergyShield=0x240, Ward=0x2E0, Rage=0x298,
                   VitalTotal=0x34, VitalCurrent=0x38, ReservedFlat=0x18, ReservedPercent=0x1C),
     "rev33": dict(CurrentStatePtr=0x10, States=0x50, TOTAL=13, AreaInstanceData=0x290,
                   LocalPlayers=0x5B8, EntityId=0x88, EntityIsValid=0x8C,
                   EntityDetailsName=0x08, EntityDetailsLookup=0x28, CLU_Bucket=0x28,
+                  CLU_Capacity=0x20,
                   Health=0x1A8, Mana=0x200, EnergyShield=0x240,
                   VitalTotal=0x34, VitalCurrent=0x38, ReservedFlat=0x18, ReservedPercent=0x1C),
     "rev32": dict(CurrentStatePtr=0x08, States=0x48, TOTAL=13, AreaInstanceData=0x290,
                   LocalPlayers=0x5A8, EntityId=0x88, EntityIsValid=0x8C,
                   EntityDetailsName=0x08, EntityDetailsLookup=0x28, CLU_Bucket=0x28,
+                  CLU_Capacity=0x20,
                   Health=0x1A8, Mana=0x200, EnergyShield=0x240,
                   VitalTotal=0x34, VitalCurrent=0x38, ReservedFlat=0x18, ReservedPercent=0x1C),
     "rev2025-10-11": dict(CurrentStatePtr=0x08, States=0x48, TOTAL=12, AreaInstanceData=0x290,
                           LocalPlayers=0xA08, EntityId=0x80, EntityIsValid=0x84,
                           EntityDetailsName=0x08, EntityDetailsLookup=0x28, CLU_Bucket=0x28,
+                          CLU_Capacity=0x20,
                           Health=0x1A8, Mana=0x1F8, EnergyShield=0x230,
                           VitalTotal=0x2C, VitalCurrent=0x30, ReservedFlat=0x10, ReservedPercent=0x14),
 }
 
 TEMPLATE = "48 83 EC ?? 48 8B F1 33 ED 48 39 2D ^ ?? ?? ?? ??"
 
-DEFAULT_REV = "rev34"        # ревизия, проверенная живым прогоном; --rev переопределяет
+DEFAULT_REV = "rev35"        # ревизия, проверенная живым прогоном; --rev переопределяет
 
 
 
@@ -480,14 +497,18 @@ def chain(mem, o, quiet=False, out=None):
     path = name_raw.decode("utf-16le", "replace") if name_raw else ""
     p(f"(I) EntityDetails @ 0x{details:X} path={path!r} ComponentLookUpPtr @ 0x{lookup:X}")
 
-    # (J) ComponentLookUp: bucket {Data(24), UnknownPtr(8), Capacity(4)}; элемент 16 байт
-    bucket = mem.read(lookup + o["CLU_Bucket"], 24 + 8 + 4)
-    if not bucket or len(bucket) < 36:
+    # (J) ComponentLookUp: bucket {Data(24), ..., Capacity@CLU_Capacity}; элемент 16 байт.
+    # CLU_Capacity: rev34 и старше 0x20 (UnknownPtr один), rev35 0x30 (после Data стоит
+    # второй StdVector — Capacity съехал на 16 байт; на старом месте указатель).
+    cap_off = o.get("CLU_Capacity", 0x20)
+    bucket = mem.read(lookup + o["CLU_Bucket"], max(36, cap_off + 4))
+    if not bucket or len(bucket) < max(36, cap_off + 4):
         raise SystemExit("(J) чтение CLU bucket не удалось")
-    b_first, b_last, b_end, unknown, capacity = struct.unpack_from("<3QQI", bucket)
+    b_first, b_last, b_end = struct.unpack_from("<3Q", bucket)
+    capacity = struct.unpack_from("<I", bucket, cap_off)[0]
     elems = (b_last - b_first) // 16 if b_first else 0
     p(f"(J) bucket @+0x{o['CLU_Bucket']:X}: First 0x{b_first:X} Last 0x{b_last:X} "
-          f"Capacity={capacity} elems={elems}")
+          f"Capacity={capacity} (+0x{cap_off:X}) elems={elems}")
     if capacity > 50:
         raise SystemExit(f"Capacity={capacity} > 50 — смещения не подходят")
 
@@ -898,7 +919,7 @@ if __name__ == "__main__":
         # смещения цепочки передаются своими именами (найдены живым сканом / selftest)
         for key in ("CurrentStatePtr", "States", "TOTAL", "AreaInstanceData", "LocalPlayers",
                     "EntityId", "EntityIsValid", "EntityDetailsName", "EntityDetailsLookup",
-                    "CLU_Bucket", "ReservedFlat"):
+                    "CLU_Bucket", "CLU_Capacity", "ReservedFlat"):
             if key in kv:
                 o[key] = kv[key]
 

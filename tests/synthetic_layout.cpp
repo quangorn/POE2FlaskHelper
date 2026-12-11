@@ -104,7 +104,8 @@ void build_synthetic(FakeMemory& mem, const Offsets& o) {
           Synth::kBucketArr + 32);
     set64(mem, Synth::kLookup + static_cast<uint64_t>(o.CLU_Bucket) + 16,
           Synth::kBucketArr + 32);
-    set32(mem, Synth::kLookup + static_cast<uint64_t>(o.CLU_Bucket) + 32, 2);  // Capacity
+    set32(mem, Synth::kLookup + static_cast<uint64_t>(o.CLU_Bucket) +
+                   static_cast<uint64_t>(o.CLU_Capacity), 2);  // Capacity
 
     // Bucket records: "Life" index 0, "Position" index 1
     mem.add_region(Synth::kBucketArr, 32, 0);
