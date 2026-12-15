@@ -28,6 +28,10 @@
 `version.sh` правит `CMakeLists.txt`, эту таблицу (записи newest-first) и `CHANGELOG.md`
 (английская заметка релиза), коммит и сборка вручную; автокоммита и git-тегов нет. Правила и гейт — SPEC §2.4.
 
+## 1.5.0 — 2026-12-15 — major
+
+несколько порогов с индивидуальными таймаутами на каждый Vital: список thresholds в config.json (каноническая форма записи), общий кулдаун-таймер Vital'а; старый скалярный формат по-прежнему читается как одно правило
+
 ## 1.4.1 — 2026-12-11 — minor
 
 rev35 офсеты под патч игры 1.0.0: CLU_Capacity в bucket переехал на +0x30 (второй StdVector после Data вместо UnknownPtr), LocalPlayers AreaInstance+0x5D0, Ward 0x330; сканер poe_scan.py и цепочка приложения читают Capacity по новому необязательному ключу CLU_Capacity offsets.json

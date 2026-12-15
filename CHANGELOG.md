@@ -8,6 +8,10 @@ Entries are added by `./version.sh major|minor|series "desc" --en "English note"
 Releases before 1.3.0 have no English entry (the upload flow appeared in 1.3.0). For an
 offsets-only release (same exe version, new game patch) `release.sh` writes its own
 body and needs no entry here.
+## 1.5.0 — 2026-12-15 — major
+
+Multiple thresholds with individual cooldowns per Vital: a thresholds list in config.json (the canonical written form) on one shared per-Vital cooldown timer; the legacy scalar threshold/cooldownMs format is still readable as a single rule
+
 ## 1.4.1 — 2026-12-11 — minor
 
 rev35 offsets for game patch 1.0.0: CLU Capacity moved to bucket+0x30 (a second StdVector follows Data), LocalPlayers at AreaInstance+0x5D0, Ward at 0x330; the poe_scan.py scanner and the app chain walk read Capacity via the new optional CLU_Capacity offsets.json key
