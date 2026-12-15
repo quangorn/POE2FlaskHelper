@@ -144,8 +144,8 @@ TEST(vital_cooldown_runs_from_last_send) {
     // Independent per-Vital timers; the cooldown is measured from the LAST SEND,
     // not from the first below-threshold tick.
     Config cfg = poe2::config_defaults();
-    cfg.vitals[kHealth].cooldownMs = 500;
-    cfg.vitals[kMana].cooldownMs = 2000;
+    cfg.vitals[kHealth].thresholds[0].cooldownMs = 500;
+    cfg.vitals[kMana].thresholds[0].cooldownMs = 2000;
     auto s = quiet_samples();
     s[kHealth].current = 1000;   // below: 100000 < 194400
     s[kMana].current = 100;      // below: 10000 < 60000
@@ -548,11 +548,133 @@ TEST(vital_waits_parameter_is_optional) {
     CHECK_EQ(w[0].first, true);              // the right was NOT consumed by the nullptr call
 }
 
+// Multi-rule vitals: Health carries {50% / 4000 ms, 30% / 2000 ms} on ONE shared
+// timer (a send by any rule re-arms both). quiet_samples Health unreserved = 3888:
+// 40% -> current 1555 (below 50 only), 25% -> current 972 (below both).
+static Config cfg_multi_health() {
+    Config cfg = poe2::config_defaults();
+    cfg.vitals[kHealth].thresholds = {{50, 4000}, {30, 2000}};
+    return cfg;
+}
+
+TEST(vital_multi_rule_shallow_cadence) {
+    Config cfg = cfg_multi_health();
+    auto s = quiet_samples();
+    s[kHealth].current = 1555;                 // 40%: only the 50% rule breached
+    VitalSendState st;
+    const auto a0 = evaluate(s, cfg, true, 0, st);
+    REQUIRE(a0.size() == 1u);
+    CHECK_EQ(a0[0].threshold, 50);
+    CHECK(evaluate(s, cfg, true, 2000, st).empty());   // deep cooldown irrelevant here
+    CHECK(evaluate(s, cfg, true, 3999, st).empty());
+    const auto a1 = evaluate(s, cfg, true, 4000, st);
+    REQUIRE(a1.size() == 1u);
+    CHECK_EQ(a1[0].threshold, 50);
+}
+
+TEST(vital_multi_rule_deep_cadence_first_tick) {
+    Config cfg = cfg_multi_health();
+    auto s = quiet_samples();
+    s[kHealth].current = 972;                  // 25%: below both rules
+    VitalSendState st;
+    const auto a0 = evaluate(s, cfg, true, 1000, st);  // first tick: both eligible,
+    REQUIRE(a0.size() == 1u);                          // ONE press, deepest reported
+    CHECK_EQ(a0[0].threshold, 30);
+    CHECK(evaluate(s, cfg, true, 1000, st).empty());   // no duplicate on the same tick
+    CHECK(evaluate(s, cfg, true, 2999, st).empty());
+    const auto a1 = evaluate(s, cfg, true, 3000, st);  // 2000 ms deep cadence, not 4000
+    REQUIRE(a1.size() == 1u);
+    CHECK_EQ(a1[0].threshold, 30);
+    CHECK_EQ(st.last_send[kHealth], 3000);
+}
+
+TEST(vital_multi_rule_timer_runs_from_send_not_crossing) {
+    Config cfg = cfg_multi_health();
+    auto s = quiet_samples();
+    VitalSendState st;
+    s[kHealth].current = 1555;                 // 40%
+    REQUIRE(evaluate(s, cfg, true, 0, st).size() == 1u);   // shallow send at t=0 arms BOTH
+    s[kHealth].current = 972;                  // drops to 25% at t=1000
+    CHECK(evaluate(s, cfg, true, 1999, st).empty());
+    const auto a = evaluate(s, cfg, true, 2000, st);       // 2000 from the SEND, not 3000
+    REQUIRE(a.size() == 1u);                               // from the crossing
+    CHECK_EQ(a[0].threshold, 30);
+}
+
+TEST(vital_multi_rule_recovery_to_shallow_extends_pause) {
+    Config cfg = cfg_multi_health();
+    auto s = quiet_samples();
+    VitalSendState st;
+    s[kHealth].current = 972;                  // 25%
+    REQUIRE(evaluate(s, cfg, true, 0, st).size() == 1u);
+    s[kHealth].current = 1555;                 // recovers to 40% at t=1500
+    CHECK(evaluate(s, cfg, true, 2000, st).empty());       // deep expired, shallow not
+    const auto a = evaluate(s, cfg, true, 4000, st);
+    REQUIRE(a.size() == 1u);
+    CHECK_EQ(a[0].threshold, 50);
+}
+
+TEST(vital_multi_rule_wait_reports_pending_rule) {
+    Config cfg = cfg_multi_health();
+    auto s = quiet_samples();
+    s[kHealth].current = 972;                  // 25%
+    VitalSendState st;
+    std::vector<VitalWait> w;
+    REQUIRE(evaluate(s, cfg, true, 0, st, &w).size() == 1u);
+    CHECK(w.empty());
+    w.clear();
+    CHECK(evaluate(s, cfg, true, 1000, st, &w).empty());   // held: soonest pending = deep
+    REQUIRE(w.size() == 1u);
+    CHECK_EQ(w[0].threshold, 30);
+    CHECK_EQ(w[0].remaining_ms, 1000);
+    CHECK_EQ(w[0].first, true);
+    w.clear();
+    s[kHealth].current = 1555;                 // 40% at t=1600: now shallow pending,
+    CHECK(evaluate(s, cfg, true, 1600, st, &w).empty());   // flag already spent this window
+    REQUIRE(w.size() == 1u);
+    CHECK_EQ(w[0].threshold, 50);
+    CHECK_EQ(w[0].remaining_ms, 2400);
+    CHECK_EQ(w[0].first, false);               // one held line per window, not per rule
+}
+
+TEST(vital_multi_rule_nonmonotonic_any_eligible_fires) {
+    // Pinned semantics: ANY breached rule whose cooldown elapsed fires (the deepest
+    // breached rule does not gate the shallow one), reported threshold = deepest
+    // ELIGIBLE rule. With {50%/1000, 30%/4000} at 25% the deep cadence never governs.
+    Config cfg = poe2::config_defaults();
+    cfg.vitals[kHealth].thresholds = {{50, 1000}, {30, 4000}};
+    auto s = quiet_samples();
+    s[kHealth].current = 972;                  // 25%
+    VitalSendState st;
+    const auto a0 = evaluate(s, cfg, true, 0, st);   // both eligible: deepest reported
+    REQUIRE(a0.size() == 1u);
+    CHECK_EQ(a0[0].threshold, 30);
+    const auto a1 = evaluate(s, cfg, true, 1000, st);  // shallow eligible, deep not
+    REQUIRE(a1.size() == 1u);
+    CHECK_EQ(a1[0].threshold, 50);
+}
+
+TEST(vital_multi_rule_zero_cooldown_deep_rule) {
+    Config cfg = poe2::config_defaults();
+    cfg.vitals[kHealth].thresholds = {{50, 4000}, {30, 0}};
+    auto s = quiet_samples();
+    s[kHealth].current = 972;                  // 25%: the 0 ms deep rule always eligible
+    VitalSendState st;
+    std::vector<VitalWait> w;
+    for (int64_t t = 0; t < 3; ++t) {
+        w.clear();
+        const auto a = evaluate(s, cfg, true, t, st, &w);
+        REQUIRE(a.size() == 1u);
+        CHECK_EQ(a[0].threshold, 30);
+        CHECK(w.empty());                      // never held while the deep rule is breached
+    }
+}
+
 TEST(vital_held_never_with_zero_cooldown) {
     // cooldownMs 0 (config allows it): the cooldown condition is never true, so every
     // below-threshold tick sends and no held record exists.
     Config cfg = poe2::config_defaults();
-    cfg.vitals[kHealth].cooldownMs = 0;
+    cfg.vitals[kHealth].thresholds[0].cooldownMs = 0;
     auto s = quiet_samples();
     s[kHealth].current = 1000;
     VitalSendState st;

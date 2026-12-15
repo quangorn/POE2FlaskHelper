@@ -17,21 +17,46 @@ std::vector<VitalAction> evaluate(const std::array<VitalVals, kVitalCount>& samp
         const VitalVals& v = samples[i];
         const int64_t unres = unreserved_amount(v.total, v.flat, v.pct);
         if (unres <= 0) continue;                        // SPEC §4.7 skip
-        // SPEC §4.7 comparison without rounding; u32 * 100 fits in int64.
-        if (!below_threshold(v.current, d.threshold, unres)) continue;
-        // Cooldown runs from the LAST SEND, not from the first below-threshold tick.
-        if (state.last_send[i] != kNoSend &&
-            now_ms - state.last_send[i] < d.cooldownMs) {
-            // SPEC §4.7 (amended 2026-11-08): below threshold, cooldown not elapsed.
+        // SPEC §4.7 (multi-rule): every rule whose threshold is breached
+        // (current*100 < threshold*unreserved, exact equality is NOT below)
+        // competes against the ONE shared cooldown timer of this Vital: a send
+        // by any rule re-arms all of them. The timer runs from the LAST SEND
+        // (state.last_send), never from the moment a threshold was crossed.
+        const VitalThresholdCfg* trigger = nullptr;   // deepest eligible rule
+        const VitalThresholdCfg* pending = nullptr;   // rule expiring soonest
+        int64_t pending_left = 0;
+        const bool never_sent = state.last_send[i] == kNoSend;
+        const int64_t elapsed = never_sent ? 0 : now_ms - state.last_send[i];
+        for (const VitalThresholdCfg& rule : d.thresholds) {
+            if (!below_threshold(v.current, rule.threshold, unres)) continue;
+            if (never_sent || elapsed >= rule.cooldownMs) {
+                if (!trigger || rule.threshold < trigger->threshold ||
+                    (rule.threshold == trigger->threshold &&
+                     rule.cooldownMs < trigger->cooldownMs)) {
+                    trigger = &rule;
+                }
+            } else {
+                const int64_t left = rule.cooldownMs - elapsed;
+                if (!pending || left < pending_left ||
+                    (left == pending_left && rule.threshold < pending->threshold)) {
+                    pending = &rule;
+                    pending_left = left;
+                }
+            }
+        }
+        if (!trigger && !pending) continue;             // above every threshold
+        const int percent = percent_round(v.current, unres);  // press_line rounding
+        if (!trigger) {
+            // Below a threshold, cooldown not elapsed for any breached rule.
             // Reported as a VitalWait so the session can log it ONCE per window
             // (state.held_logged is the window flag; armed by the next send below).
             if (waits) {
                 VitalWait w;
                 w.vital = i;
                 w.key = d.key;                       // the config string, no parse needed
-                w.percent = percent_round(v.current, unres);   // same rounding as press_line
-                w.threshold = d.threshold;
-                w.remaining_ms = d.cooldownMs - (now_ms - state.last_send[i]);
+                w.percent = percent;
+                w.threshold = pending->threshold;
+                w.remaining_ms = pending_left;
                 w.first = !state.held_logged[i];
                 state.held_logged[i] = true;
                 waits->push_back(w);
@@ -40,7 +65,7 @@ std::vector<VitalAction> evaluate(const std::array<VitalVals, kVitalCount>& samp
         }
         const KeyResult kr = parse_key(d.key);   // config validation enforces a plain key
         if (!kr.ok) continue;                    // defensive: never with a validated config
-        state.last_send[i] = now_ms;             // the timer restarts at this send
+        state.last_send[i] = now_ms;             // the shared timer restarts at this send
         state.held_logged[i] = false;            // SPEC §4.7 amendment: the window closes,
                                                  // the next window gets one info line
         VitalAction a;
@@ -48,9 +73,8 @@ std::vector<VitalAction> evaluate(const std::array<VitalVals, kVitalCount>& samp
         a.key = d.key;
         a.vk = kr.key.vk;
         a.extended = kr.key.extended;
-        // Display percent, the same half-even (python round()) as the tick values line.
-        a.percent = percent_round(v.current, unres);
-        a.threshold = d.threshold;
+        a.percent = percent;
+        a.threshold = trigger->threshold;
         actions.push_back(a);
     }
     return actions;

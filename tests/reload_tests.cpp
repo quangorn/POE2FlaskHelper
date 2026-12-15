@@ -81,8 +81,8 @@ TEST(config_diff_canonical_order_full) {
     for (int i = 0; i < poe2::kVitalCount; ++i) {
         b.vitals[i].enabled = !b.vitals[i].enabled;
         b.vitals[i].key = std::string("F") + std::to_string(i + 1);
-        b.vitals[i].threshold = i * 7 + 1;          // all differ from the defaults
-        b.vitals[i].cooldownMs = (i == poe2::kRage) ? 1000 : 2000;  // default Rage is 2000
+        b.vitals[i].thresholds[0].threshold = i * 7 + 1;          // all differ from the defaults
+        b.vitals[i].thresholds[0].cooldownMs = (i == poe2::kRage) ? 1000 : 2000;  // default Rage is 2000
     }
     b.logging.level = "debug";
     b.logging.file = "logs/other.log";
@@ -95,15 +95,15 @@ TEST(config_diff_canonical_order_full) {
         "scanner.requireGameForeground", "scanner.processNames",
         "sound.volume",
         "vitals.Health.enabled", "vitals.Health.key",
-        "vitals.Health.threshold", "vitals.Health.cooldownMs",
+        "vitals.Health.thresholds",
         "vitals.Mana.enabled", "vitals.Mana.key",
-        "vitals.Mana.threshold", "vitals.Mana.cooldownMs",
+        "vitals.Mana.thresholds",
         "vitals.EnergyShield.enabled", "vitals.EnergyShield.key",
-        "vitals.EnergyShield.threshold", "vitals.EnergyShield.cooldownMs",
+        "vitals.EnergyShield.thresholds",
         "vitals.Ward.enabled", "vitals.Ward.key",
-        "vitals.Ward.threshold", "vitals.Ward.cooldownMs",
+        "vitals.Ward.thresholds",
         "vitals.Rage.enabled", "vitals.Rage.key",
-        "vitals.Rage.threshold", "vitals.Rage.cooldownMs",
+        "vitals.Rage.thresholds",
         "logging.level", "logging.file", "logging.maxSizeKb", "logging.keepFiles",
         "configVersion",
     };
@@ -115,14 +115,30 @@ TEST(config_diff_partial_paths) {
     Config a = config_defaults();
     Config b = config_defaults();
     b.sound.volume = 25;
-    b.vitals[poe2::kHealth].threshold = 60;
+    b.vitals[poe2::kHealth].thresholds[0].threshold = 60;
     // Canonical table order: sound.volume before vitals.
-    const std::vector<std::string> want1{"sound.volume", "vitals.Health.threshold"};
+    const std::vector<std::string> want1{"sound.volume", "vitals.Health.thresholds"};
     CHECK_EQ(config_diff(a, b), want1);
     Config c = config_defaults();
     c.scanner.processNames.push_back("Extra.exe");  // the vector is ONE path
     const std::vector<std::string> want2{"scanner.processNames"};
     CHECK_EQ(config_diff(a, c), want2);
+}
+
+TEST(config_diff_thresholds_list_is_one_live_path) {
+    // Adding/changing a rule is ONE path for the whole thresholds vector, and it is live.
+    Config a = config_defaults();
+    Config b = config_defaults();
+    b.vitals[poe2::kHealth].thresholds = {{50, 4000}, {30, 2000}};
+    const std::vector<std::string> want{"vitals.Health.thresholds"};
+    CHECK_EQ(config_diff(a, b), want);
+    CHECK(path_is_live("vitals.Health.thresholds"));
+    // A multi-rule list survives a reload round-trip (serialize -> parse) unchanged.
+    FileStamp prev{1000, 100}, moved{1001, 100};
+    auto o = config_reload(a, prev, moved, config_serialize(b), true);
+    CHECK(o.attempt && !o.invalid);
+    CHECK_EQ(o.live_changed, want);
+    CHECK_EQ(o.next.vitals[poe2::kHealth].thresholds, b.vitals[poe2::kHealth].thresholds);
 }
 
 // Group 2: the plan §2 table - live paths, restart-only, unknown.
@@ -136,7 +152,7 @@ TEST(path_is_live_table) {
     std::vector<std::string> live = base_live;
     for (int i = 0; i < poe2::kVitalCount; ++i) {
         const std::string base = std::string("vitals.") + poe2::kVitalNames[i];
-        for (const char* f : {"enabled", "key", "threshold", "cooldownMs"}) {
+        for (const char* f : {"enabled", "key", "thresholds"}) {
             live.push_back(base + "." + f);
         }
     }
@@ -148,8 +164,9 @@ TEST(path_is_live_table) {
     CHECK(!path_is_live("configVersion"));
     // Unknown / section-level paths are false.
     for (const char* p : {"", "hotkeys", "scanner", "sound", "vitals", "logging",
-                          "vitals.Health", "vitals.Fire.enabled", "scanner.pollIntervalsec",
-                          "hotkeys.toggle", "logging.levelx"}) {
+                          "vitals.Health", "vitals.Health.threshold",
+                          "vitals.Health.cooldownMs", "vitals.Fire.enabled",
+                          "scanner.pollIntervalsec", "hotkeys.toggle", "logging.levelx"}) {
         CHECK(!path_is_live(p));
     }
 }
@@ -287,7 +304,7 @@ TEST(config_reload_success_splits_live_restart) {
     // Canonical order preserved inside each subset (plan §2 table).
     const std::vector<std::string> want_live{
         "hotkeys.toggleScanner", "scanner.pollIntervalMs", "scanner.requireGameForeground",
-        "sound.volume", "vitals.Health.threshold",
+        "sound.volume", "vitals.Health.thresholds",
         "logging.level", "logging.maxSizeKb", "logging.keepFiles"};
     const std::vector<std::string> want_restart{
         "scanner.enabledOnStart", "logging.file", "configVersion"};
@@ -295,7 +312,7 @@ TEST(config_reload_success_splits_live_restart) {
     CHECK_EQ(o.restart_changed, want_restart);
     // next is the full parsed config: restart fields are present for the post-restart read too.
     CHECK_EQ(o.next.scanner.pollIntervalMs, 100);
-    CHECK_EQ(o.next.vitals[poe2::kHealth].threshold, 60);
+    CHECK_EQ(o.next.vitals[poe2::kHealth].thresholds[0].threshold, 60);
     CHECK_EQ(o.next.toggleHotkey, std::string("Ctrl+8"));
 }
 
@@ -347,12 +364,12 @@ TEST(config_snapshot_set_get_isolation) {
     CHECK_EQ(snap.get()->sound.volume, 25);
     // A new set() publishes a new snapshot; a reader of the old one keeps it whole.
     Config b = *snap.get();
-    b.vitals[poe2::kHealth].threshold = 60;
+    b.vitals[poe2::kHealth].thresholds[0].threshold = 60;
     auto p2 = std::make_shared<const Config>(b);
     snap.set(p2);
-    CHECK_EQ(snap.get()->vitals[poe2::kHealth].threshold, 60);
-    CHECK_EQ(r1->vitals[poe2::kHealth].threshold, 50);   // the old snapshot survives the set
-    const std::vector<std::string> one_path{"vitals.Health.threshold"};
+    CHECK_EQ(snap.get()->vitals[poe2::kHealth].thresholds[0].threshold, 60);
+    CHECK_EQ(r1->vitals[poe2::kHealth].thresholds[0].threshold, 50);   // the old snapshot survives the set
+    const std::vector<std::string> one_path{"vitals.Health.thresholds"};
     CHECK_EQ(config_diff(*r1, *snap.get()), one_path);
     // Immutability after set(): the published pointer is shared_ptr<const Config>, so no
     // writer can reach through a reader's copy - the app has no writable view of a snapshot.
@@ -366,14 +383,14 @@ TEST(config_snapshot_readers_see_one_whole_snapshot) {
     // mix of the old interval with the new threshold.
     Config paired = config_defaults();
     paired.scanner.pollIntervalMs = 100;
-    paired.vitals[poe2::kHealth].threshold = 60;
+    paired.vitals[poe2::kHealth].thresholds[0].threshold = 60;
     auto whole = std::make_shared<const Config>(paired);
     snap.set(whole);
     for (int i = 0; i < 4; ++i) {
         auto r = snap.get();   // four readers, one and the same snapshot
         CHECK(r.get() == whole.get());
         CHECK_EQ(r->scanner.pollIntervalMs, 100);
-        CHECK_EQ(r->vitals[poe2::kHealth].threshold, 60);
+        CHECK_EQ(r->vitals[poe2::kHealth].thresholds[0].threshold, 60);
     }
     // Before any set() the channel is empty: the session guards a null snapshot.
     ConfigSnapshot fresh;
@@ -397,7 +414,7 @@ TEST(live_threshold_change_makes_a_press_line_with_the_new_threshold) {
     REQUIRE(f.sender.count() == 0);
 
     Config c = f.live();
-    c.vitals[poe2::kHealth].threshold = 60;   // 2000*100 < 60*3888: below the new gate
+    c.vitals[poe2::kHealth].thresholds[0].threshold = 60;   // 2000*100 < 60*3888: below the new gate
     f.set_live(c);
     f.session.step();                       // plan §2: the next evaluate() uses the snapshot
     CHECK_EQ(f.sender.count(), 1);

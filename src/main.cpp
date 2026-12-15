@@ -492,7 +492,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int) {
             // - only restart-only fields moved: the same "(no changes)" form is the sanctioned
             //   one, "no changes" = nothing was applied in this cycle; the plan §5 warns name
             //   the fields that need a restart. The plan §5 example writes the pair as
-            //   "(vitals.Health.threshold, sound.volume)" to show the FORM - the core table
+            //   "(vitals.Health.thresholds, sound.volume)" to show the FORM - the core table
             //   puts sound.volume BEFORE vitals.* (config.cpp live_paths / config_diff), so the
             //   order of the line is the core order, pinned by reload_tests
             //   config_diff_canonical_order_full / config_diff_partial_paths.

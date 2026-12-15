@@ -82,7 +82,7 @@ const std::vector<std::string>& live_paths() {
         t.push_back("scanner.processNames");
         t.push_back("sound.volume");
         for (size_t i = 0; i < kVitalCount; ++i) {
-            for (const char* field : {"enabled", "key", "threshold", "cooldownMs"}) {
+            for (const char* field : {"enabled", "key", "thresholds"}) {
                 t.push_back(std::string("vitals.") + kVitalNames[i] + "." + field);
             }
         }
@@ -106,11 +106,11 @@ Config config_defaults() {
     c.scanner.processNames = {"PathOfExile.exe", "PathOfExile_x64.exe",
                               "PathOfExileSteam.exe", "PathOfExile_KG.exe"};
     c.sound.volume = 100;
-    c.vitals[kHealth] = {true, "1", 50, 1000};
-    c.vitals[kMana] = {true, "2", 40, 1000};
-    c.vitals[kEnergyShield] = {false, "3", 35, 1000};
-    c.vitals[kWard] = {false, "4", 30, 1000};
-    c.vitals[kRage] = {false, "5", 20, 2000};
+    c.vitals[kHealth] = {true, "1", {{50, 1000}}};
+    c.vitals[kMana] = {true, "2", {{40, 1000}}};
+    c.vitals[kEnergyShield] = {false, "3", {{35, 1000}}};
+    c.vitals[kWard] = {false, "4", {{30, 1000}}};
+    c.vitals[kRage] = {false, "5", {{20, 2000}}};
     c.logging.level = "info";
     c.logging.file = "logs/app.log";
     c.logging.maxSizeKb = 1024;
@@ -222,14 +222,81 @@ ConfigResult config_parse(const std::string& text) {
                 warn(r.warnings, "invalid \"vitals." + name + "\", defaults used");
                 continue;
             }
-            static const char* const kVitalKeys[] = {"enabled", "key", "threshold", "cooldownMs"};
-            check_unknown(*v, kVitalKeys, 4, "vitals." + name + ".", unknown);
+            static const char* const kVitalKeys[] = {"enabled", "key", "threshold",
+                                                     "cooldownMs", "thresholds"};
+            check_unknown(*v, kVitalKeys, 5, "vitals." + name + ".", unknown);
             VitalCfg& d = r.cfg.vitals[i];
+            const VitalThresholdCfg def_rule = d.thresholds[0];  // vital defaults, pre-edit
             d.enabled = bool_field(*v, "enabled", d.enabled, r.warnings, "vitals." + name + ".enabled");
-            d.threshold = int_field(*v, "threshold", kThresholdMin, kThresholdMax,
-                                    d.threshold, r.warnings, "vitals." + name + ".threshold");
-            d.cooldownMs = int_field(*v, "cooldownMs", kCooldownMin, kCooldownMax,
-                                     d.cooldownMs, r.warnings, "vitals." + name + ".cooldownMs");
+            // Rules: "thresholds" (the canonical list) wins entirely when present; the
+            // legacy scalar pair is only the fallback for an old-format file. Per-element
+            // missing/invalid fields fall back to the vital defaults with a warning.
+            const Json* ths = v->find("thresholds");
+            // Legacy fallback: the scalar pair as the single rule (old-format files, and
+            // a "thresholds" value that yields no usable rule at all).
+            auto legacy_fallback = [&]() {
+                VitalThresholdCfg& legacy = d.thresholds[0];
+                legacy.threshold = int_field(*v, "threshold", kThresholdMin, kThresholdMax,
+                                             def_rule.threshold, r.warnings,
+                                             "vitals." + name + ".threshold");
+                legacy.cooldownMs = int_field(*v, "cooldownMs", kCooldownMin, kCooldownMax,
+                                              def_rule.cooldownMs, r.warnings,
+                                              "vitals." + name + ".cooldownMs");
+            };
+            if (ths) {
+                const std::string base = "vitals." + name + ".thresholds";
+                if (!ths->is_array()) {
+                    warn(r.warnings, "invalid \"" + base + "\", defaults used");
+                    legacy_fallback();
+                } else if (ths->array_items().empty()) {
+                    warn(r.warnings, "invalid \"" + base + "\" (empty), defaults used");
+                    legacy_fallback();
+                } else {
+                    static const char* const kRuleKeys[] = {"threshold", "cooldownMs"};
+                    std::vector<VitalThresholdCfg> rules;
+                    for (size_t k = 0; k < ths->array_items().size(); ++k) {
+                        const Json& el = ths->array_items()[k];
+                        const std::string ebase = base + "[" + std::to_string(k) + "]";
+                        if (!el.is_object()) {
+                            warn(r.warnings, "invalid \"" + ebase + "\", defaults used");
+                            continue;
+                        }
+                        check_unknown(el, kRuleKeys, 2, ebase + ".", unknown);
+                        VitalThresholdCfg rule;
+                        rule.threshold = int_field(el, "threshold", kThresholdMin, kThresholdMax,
+                                                   def_rule.threshold, r.warnings,
+                                                   ebase + ".threshold");
+                        rule.cooldownMs = int_field(el, "cooldownMs", kCooldownMin, kCooldownMax,
+                                                    def_rule.cooldownMs, r.warnings,
+                                                    ebase + ".cooldownMs");
+                        rules.push_back(rule);
+                    }
+                    if (!rules.empty()) {
+                        // Normalize: threshold descending, cooldown ascending, so duplicates
+                        // keep the smallest cooldown and file order never matters (diff-stable).
+                        std::sort(rules.begin(), rules.end(),
+                                  [](const VitalThresholdCfg& a, const VitalThresholdCfg& b) {
+                                      if (a.threshold != b.threshold) return a.threshold > b.threshold;
+                                      return a.cooldownMs < b.cooldownMs;
+                                  });
+                        std::vector<VitalThresholdCfg> norm;
+                        for (const VitalThresholdCfg& rule : rules) {
+                            if (!norm.empty() && norm.back().threshold == rule.threshold) {
+                                warn(r.warnings, "duplicate \"" + base + "\" threshold " +
+                                                 std::to_string(rule.threshold) +
+                                                 ", smallest cooldownMs used");
+                                continue;
+                            }
+                            norm.push_back(rule);
+                        }
+                        d.thresholds = std::move(norm);
+                    } else {
+                        legacy_fallback();  // every element was unusable: scalar rule
+                    }
+                }
+            } else {
+                legacy_fallback();
+            }
             const Json* key = v->find("key");
             if (key) {
                 if (key->is_string()) {
@@ -310,8 +377,16 @@ std::string config_serialize(const Config& cfg) {
         const VitalCfg& d = cfg.vitals[i];
         v.add("enabled", Json::boolean(d.enabled));
         v.add("key", Json::string(d.key));
-        v.add("threshold", Json::integer(d.threshold));
-        v.add("cooldownMs", Json::integer(d.cooldownMs));
+        // Canonical form: always the "thresholds" list (one element for a single rule);
+        // the legacy scalars are parse-only fallback and are never written.
+        Json ths = Json::array();
+        for (const VitalThresholdCfg& rule : d.thresholds) {
+            Json r = Json::object();
+            r.add("threshold", Json::integer(rule.threshold));
+            r.add("cooldownMs", Json::integer(rule.cooldownMs));
+            ths.push_back(std::move(r));
+        }
+        v.add("thresholds", std::move(ths));
         vitals.add(kVitalNames[i], std::move(v));
     }
     root.add("vitals", std::move(vitals));
@@ -360,8 +435,7 @@ std::vector<std::string> config_diff(const Config& a, const Config& b) {
         const VitalCfg& y = b.vitals[i];
         add(base + ".enabled", x.enabled != y.enabled);
         add(base + ".key", x.key != y.key);
-        add(base + ".threshold", x.threshold != y.threshold);
-        add(base + ".cooldownMs", x.cooldownMs != y.cooldownMs);
+        add(base + ".thresholds", x.thresholds != y.thresholds);
     }
     add("logging.level", a.logging.level != b.logging.level);
     add("logging.file", a.logging.file != b.logging.file);

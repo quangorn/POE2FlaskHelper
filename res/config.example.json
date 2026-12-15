@@ -21,32 +21,52 @@
     "Health": {
       "enabled": true,
       "key": "1",
-      "threshold": 50,
-      "cooldownMs": 1000
+      "thresholds": [
+        {
+          "threshold": 50,
+          "cooldownMs": 1000
+        }
+      ]
     },
     "Mana": {
       "enabled": true,
       "key": "2",
-      "threshold": 40,
-      "cooldownMs": 1000
+      "thresholds": [
+        {
+          "threshold": 40,
+          "cooldownMs": 1000
+        }
+      ]
     },
     "EnergyShield": {
       "enabled": false,
       "key": "3",
-      "threshold": 35,
-      "cooldownMs": 1000
+      "thresholds": [
+        {
+          "threshold": 35,
+          "cooldownMs": 1000
+        }
+      ]
     },
     "Ward": {
       "enabled": false,
       "key": "4",
-      "threshold": 30,
-      "cooldownMs": 1000
+      "thresholds": [
+        {
+          "threshold": 30,
+          "cooldownMs": 1000
+        }
+      ]
     },
     "Rage": {
       "enabled": false,
       "key": "5",
-      "threshold": 20,
-      "cooldownMs": 2000
+      "thresholds": [
+        {
+          "threshold": 20,
+          "cooldownMs": 2000
+        }
+      ]
     }
   },
   "logging": {

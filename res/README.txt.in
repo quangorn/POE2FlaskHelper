@@ -62,8 +62,8 @@ Editing config.json at runtime
 ------------------------------
 The program checks config.json every 5 seconds. Edit the file and save it: the settings
 are validated and applied without a restart, the log gets a line
-"config.json reloaded (sound.volume, vitals.Health.threshold)" listing the paths that
-were applied, and reload.wav plays. Applied live: enabled / key / threshold / cooldownMs
+"config.json reloaded (sound.volume, vitals.Health.thresholds)" listing the paths that
+were applied, and reload.wav plays. Applied live: enabled / key / thresholds
 of each Vital, scanner.pollIntervalMs, scanner.requireGameForeground,
 scanner.processNames, sound.volume, hotkeys.toggleScanner (the hotkey is re-registered
 and the tray tooltip updates), logging.level, logging.maxSizeKb, logging.keepFiles. A
@@ -93,8 +93,12 @@ config.json  - settings, created by the program on the first run with defaults. 
   not shipped in the archive and never overwritten by the program. scanner switch at
   start (enabledOnStart), poll interval, requireGameForeground, process names, the
   Ctrl+9 hotkey, sound volume (sound.volume, 0-100 % for enable.wav/disable.wav/
-  reload.wav, 100 by default), and for each Vital: enabled, key, threshold (1-100 %),
-  cooldownMs. The file is checked every 5 seconds (see "Editing config.json at
+  reload.wav, 100 by default), and for each Vital: enabled, key, and a list of threshold
+  rules "thresholds" - objects {"threshold": 1-100 %, "cooldownMs": ...}; a Vital may have
+  several rules (e.g. 50 % every 4000 ms and 30 % every 2000 ms - the deepest rule whose
+  cooldown has elapsed fires, and any press re-arms every rule of that Vital). An old file
+  with plain "threshold"/"cooldownMs" scalars still works as a single rule. The file is
+  checked every 5 seconds (see "Editing config.json at
   runtime"): most settings apply on the fly - open it from the tray menu (Edit config)
   or in any editor, edit and save; enabledOnStart and logging.file apply after a
   restart. An unknown key makes the whole file invalid (see "How to run").

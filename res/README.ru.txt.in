@@ -61,9 +61,9 @@ Ctrl+9 - глобальный хоткей, включает и выключае
 --------------------------
 Программа проверяет config.json каждые 5 секунд. Отредактируйте файл и сохраните его:
 настройки проверяются и применяются без перезапуска, в логе появляется строка
-"config.json reloaded (sound.volume, vitals.Health.threshold)" со списком применённых
-параметров, и играет reload.wav. Применяются на лету: enabled / key / threshold /
-cooldownMs каждого Vital'а, scanner.pollIntervalMs, scanner.requireGameForeground,
+"config.json reloaded (sound.volume, vitals.Health.thresholds)" со списком применённых
+параметров, и играет reload.wav. Применяются на лету: enabled / key / thresholds
+каждого Vital'а, scanner.pollIntervalMs, scanner.requireGameForeground,
 scanner.processNames, sound.volume, hotkeys.toggleScanner (хоткей перерегистрируется,
 тултип обновляется), logging.level, logging.maxSizeKb, logging.keepFiles. Живая
 настройка действует с следующего тика сканера - максимум 5 секунд + один опрос после
@@ -92,7 +92,11 @@ config.json  - настройки, создаются программой пр�
   перезаписывает. включение сканера при старте (enabledOnStart), интервал опроса,
   requireGameForeground, имена процессов, хоткей Ctrl+9, громкость звука
   (sound.volume, 0-100 % для enable.wav/disable.wav/reload.wav, по умолчанию 100), и
-  для каждого Vital'а: enabled, клавиша, порог (1-100 %), cooldownMs. Файл
+  для каждого Vital'а: enabled, клавиша и список правил порога "thresholds" - объекты
+  {"threshold": 1-100 %, "cooldownMs": ...}; правил может быть несколько (например,
+  50 % каждые 4000 мс и 30 % каждые 2000 мс - срабатывает самое глубокое правило с
+  истёкшим кулдауном, а любое нажатие взводит все правила этого Vital'а). Старый файл
+  с обычными скалярами "threshold"/"cooldownMs" по-прежнему работает как одно правило. Файл
   проверяется каждые 5 секунд (см. "Правка config.json на лету"): большинство
   настроек применяются на лету, отредактируйте и сохраните (файл открывает пункт меню
   Edit config); enabledOnStart и logging.file применяются после перезапуска.

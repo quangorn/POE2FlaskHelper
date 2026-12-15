@@ -11,11 +11,21 @@
 
 namespace poe2 {
 
+// One flask rule of a Vital: press the key when the value is below `threshold`
+// percent of the unreserved pool AND `cooldownMs` has elapsed since the last send
+// of THIS Vital (SPEC §4.7). A Vital carries a list of rules (config "thresholds");
+// after defaults/parse the list is normalized (sorted by threshold descending,
+// duplicates removed) and never empty.
+struct VitalThresholdCfg {
+    int threshold = 50;   // 1..100
+    int cooldownMs = 1000;
+    bool operator==(const VitalThresholdCfg&) const = default;
+};
+
 struct VitalCfg {
     bool enabled = false;
     std::string key;      // plain key without modifiers (SPEC §5)
-    int threshold = 50;   // 1..100
-    int cooldownMs = 1000;
+    std::vector<VitalThresholdCfg> thresholds;
 };
 
 struct ScannerCfg {
@@ -93,9 +103,10 @@ bool stamp_changed(const FileStamp& prev, const FileStamp& cur);
 // Paths that differ between two configs, in the canonical order of plan §2 (deterministic,
 // one path per value, log-friendly): hotkeys.toggleScanner, scanner.{enabledOnStart,
 // pollIntervalMs, requireGameForeground, processNames}, sound.volume, then
-// vitals.<Name>.{enabled, key, threshold, cooldownMs} in kVitalNames order (Health, Mana,
+// vitals.<Name>.{enabled, key, thresholds} in kVitalNames order (Health, Mana,
 // EnergyShield, Ward, Rage), logging.{level, file, maxSizeKb, keepFiles}, configVersion.
-// Empty vector when the configs are equal; processNames is one path (the whole vector).
+// Empty vector when the configs are equal; processNames and thresholds are each one path
+// (the whole vector).
 std::vector<std::string> config_diff(const Config& a, const Config& b);
 
 // The live/restart table of plan §2. True = applies on the fly (next tick / re-register /

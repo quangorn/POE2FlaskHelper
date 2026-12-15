@@ -60,6 +60,25 @@ TEST(session_presses_fire_on_valid_ticks) {
     CHECK(f.log_text().find("tick: Health 1500/5000") != std::string::npos);
 }
 
+TEST(session_multi_rule_press_line_reports_trigger_rule) {
+    // Health {50%/4000, 30%/2000}: at 25% the press line names the deep rule that
+    // fired, and the repeat comes after the deep 2000 ms, not the shallow 4000 ms.
+    Config cfg = poe2::config_defaults();
+    cfg.vitals[kHealth].thresholds = {{50, 4000}, {30, 2000}};
+    Fix f("s4_multi", cfg.scanner, cfg);
+    attach_and_drop_hp(f, 972);              // 972*100=97200 < 30*3888=116640 (below both)
+    f.session.step();
+    REQUIRE(f.sender.count() == 1);
+    CHECK(f.log_text().find("Health 25% <= 30%, key=1") != std::string::npos);
+    f.clock.advance(1999);
+    f.session.step();
+    CHECK_EQ(f.sender.count(), 1);
+    f.clock.advance(1);                      // exactly 2000 ms from the send
+    f.session.step();
+    CHECK_EQ(f.sender.count(), 2);
+    CHECK_EQ(f.count("Health 25% <= 30%, key=1\n"), 2);  // press lines only (held has a tail)
+}
+
 TEST(session_cooldown_between_ticks_and_foreground_flip) {
     Fix f("s4_cooldown_fg", poe2::config_defaults().scanner);
     attach_and_drop_hp(f, 1000);

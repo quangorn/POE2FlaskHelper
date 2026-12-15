@@ -14,7 +14,8 @@
 
 namespace poe2 {
 
-// Per-Vital cooldown state (SPEC §4.7: the cooldown runs from the LAST SEND). The
+// Per-Vital cooldown state (SPEC §4.7: the cooldown runs from the LAST SEND, shared
+// by every threshold rule of the Vital - a send re-arms all of them). The
 // sentinel kNoSend means "never sent": SPEC §4.7 has NO arming requirement, a Vital
 // below the threshold fires on the very first tick after attach - an app started at
 // 30% HP presses its key immediately.
@@ -61,10 +62,13 @@ struct VitalWait {
 
 // One tick of flask logic, SPEC §4.7 exactly:
 // - only enabled vitals, skipped when unreserved <= 0;
-// - below threshold WITHOUT rounding: current*100 < threshold*unreserved
-//   (exact equality is NOT below; overflow-safe for u32 values in int64 math);
-// - fires when cooldownMs has fully elapsed since the LAST SEND (repeat every
-//   cooldownMs while the value stays below; never a second press on one tick);
+// - below threshold WITHOUT rounding: current*100 < threshold*unreserved, checked
+//   per rule of the Vital (exact equality is NOT below; overflow-safe for u32
+//   values in int64 math);
+// - multi-rule vitals share ONE cooldown timer (state.last_send): a send by any
+//   rule re-arms every rule of that Vital. The tick fires when at least one
+//   breached rule's cooldownMs has fully elapsed since the LAST SEND (the
+//   deepest eligible rule is reported); never a second press on one tick;
 // - timers are independent per Vital; all vitals below threshold on one tick fire
 //   together, one press each;
 // - foreground=false -> no actions at all (SPEC §4.8: keys go only to the game
